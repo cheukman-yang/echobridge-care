@@ -1,4 +1,8 @@
+"use client";
+
 import type { ReactNode } from 'react';
+import { useUserLanguage } from '@/contexts/UserLanguageContext';
+import { LOCALE_PRESETS } from '@/lib/i18n';
 import { cx } from './ui';
 
 export type CallStatusTone = 'idle' | 'waiting' | 'live' | 'warning' | 'ended';
@@ -40,6 +44,8 @@ interface AppHeaderProps {
   compactOnMobile?: boolean;
   /** 対面診察中など、上部の余白を最小限に圧縮して会話タイムラインを広く取る。 */
   slim?: boolean;
+  /** 上部ヘッダーに5言語ワンタップ切替バーを表示する（EchoBridge Care 画面用）。 */
+  showLocaleSwitcher?: boolean;
 }
 
 export function AppHeader({
@@ -47,7 +53,10 @@ export function AppHeader({
   actions,
   compactOnMobile = false,
   slim = false,
+  showLocaleSwitcher = false,
 }: AppHeaderProps) {
+  const { userLocale, setUserLocale } = useUserLanguage();
+
   return (
     <header className="border-b border-line bg-surface pt-[env(safe-area-inset-top)]">
       {/* キーボード表示中など高さが低いときは、上下の余白を詰めて返答欄に高さを回す。ボタンの大きさは変えない。 */}
@@ -76,7 +85,39 @@ export function AppHeader({
             {status}
           </div>
         )}
-        {actions && <div className="ml-auto flex shrink-0 items-center gap-2">{actions}</div>}
+        <div className="ml-auto flex shrink-0 flex-wrap items-center gap-1.5">
+          {showLocaleSwitcher && (
+            <div
+              role="group"
+              aria-label="Header 5-language quick switcher"
+              data-testid="header-locale-switcher"
+              className="flex items-center gap-1 overflow-x-auto rounded-full border border-line bg-subtle px-1.5 py-0.5"
+            >
+              {LOCALE_PRESETS.map((preset) => {
+                const active = userLocale === preset.code;
+                return (
+                  <button
+                    key={preset.code}
+                    type="button"
+                    data-testid={`header-locale-${preset.code}`}
+                    aria-pressed={active}
+                    aria-label={`ヘッダー言語切替: ${preset.code} (${preset.nativeName})`}
+                    onClick={() => setUserLocale(preset.code)}
+                    className={cx(
+                      'rounded-full px-2 py-0.5 text-[11px] font-bold whitespace-nowrap transition-colors',
+                      active
+                        ? 'bg-voice text-on-voice shadow-2xs'
+                        : 'text-ink-2 hover:bg-surface hover:text-ink',
+                    )}
+                  >
+                    {preset.headerShortLabel}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+          {actions}
+        </div>
       </div>
     </header>
   );

@@ -1,7 +1,7 @@
 "use client";
 
 import { useUserLanguage } from '@/contexts/UserLanguageContext';
-import type { UserLanguage } from '@/lib/userLanguage';
+import { LOCALE_PRESETS, getLocalePreset } from '@/lib/i18n';
 import { cx } from './ui';
 
 interface LanguageSelectorProps {
@@ -9,24 +9,19 @@ interface LanguageSelectorProps {
   compact?: boolean;
 }
 
-const LANGUAGE_OPTIONS: ReadonlyArray<{
-  value: UserLanguage;
-  label: string;
-}> = [
-  { value: 'ja', label: '🇯🇵 日本語' },
-  { value: 'en', label: '🇺🇸 English' },
-];
-
 /**
- * 発信前・対面診察開始前に患者自身の使用言語を選択するセグメントスイッチ。
+ * 5言語プリセット（ja-JP / en-US / cmn-Hans-CN / yue-Hant-HK / ko-KR）をワンタップで切り替えるセグメントスイッチ。
+ * 普通話（簡体字）と広東語（繁体字）を厳密に分離して提供する。
  */
 export function LanguageSelector({ className, compact = false }: LanguageSelectorProps) {
-  const { userLanguage, setUserLanguage } = useUserLanguage();
+  const { userLocale, setUserLocale } = useUserLanguage();
+  const activePreset = getLocalePreset(userLocale);
 
   return (
     <div
       role="group"
       aria-labelledby="user-language-label"
+      data-testid="language-selector-5"
       className={cx(
         'rounded-xl border border-line bg-surface p-3.5',
         compact && 'p-3',
@@ -36,32 +31,31 @@ export function LanguageSelector({ className, compact = false }: LanguageSelecto
       <p id="user-language-label" className="text-[14px] font-bold text-ink">
         あなたの言語 / Select Your Language
       </p>
-      <div className="mt-2 grid grid-cols-2 gap-1.5 rounded-lg bg-subtle p-1">
-        {LANGUAGE_OPTIONS.map((option) => {
-          const active = userLanguage === option.value;
+      <div className="mt-2 grid grid-cols-2 gap-1.5 rounded-lg bg-subtle p-1 sm:grid-cols-3">
+        {LOCALE_PRESETS.map((preset) => {
+          const active = userLocale === preset.code;
           return (
             <button
-              key={option.value}
+              key={preset.code}
               type="button"
+              data-testid={`lang-option-${preset.code}`}
               aria-pressed={active}
-              onClick={() => setUserLanguage(option.value)}
+              onClick={() => setUserLocale(preset.code)}
               className={cx(
-                'min-h-11 rounded-md px-3 py-2 text-[15px] font-bold transition-colors duration-150',
+                'min-h-10 rounded-md px-2.5 py-2 text-[13px] font-bold transition-colors duration-150',
                 active
                   ? 'border border-voice bg-voice text-on-voice shadow-xs'
                   : 'text-ink hover:bg-surface/80',
               )}
             >
-              {option.label}
+              {preset.selectorLabel}
             </button>
           );
         })}
       </div>
       {!compact && (
-        <p className="mt-2 text-[12px] leading-relaxed text-ink-2">
-          {userLanguage === 'ja'
-            ? '発話・聴覚障がいや電話への不安がある方へ：医療表現への整形と日本語での3択回答候補・文字起こしを生成します。'
-            : 'For visitors & English speakers: Generates 3-choice English replies and real-time bidirectional medical translation with Japanese staff/doctors.'}
+        <p className="mt-2 text-[12px] leading-relaxed text-ink-2" data-testid="language-medical-note">
+          {activePreset.medicalNotes}
         </p>
       )}
     </div>

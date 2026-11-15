@@ -1,9 +1,28 @@
 /**
- * 患者（ユーザー）の使用言語設定。
+ * 患者（ユーザー）の使用言語設定（5言語プリセット対応 ＋ 既存 'ja' | 'en' 後方互換）。
  *
- * - 'ja': 発話・聴覚障がいや電話恐怖症の日本語話者向け（医療表現への整形、日本語3択回答候補・文字起こし）
- * - 'en': 訪日旅行者・外国人居住者向け（英語での3択回答候補生成、受付・医師との双方向リアルタイム医療翻訳）
+ * 厳密ロケールコード（5言語）：
+ * 1. 'ja-JP'（日本語）
+ * 2. 'en-US'（English）
+ * 3. 'cmn-Hans-CN'（简体中文・普通话）— 大陸簡体字・普通話のSTT/TTS・医療語彙
+ * 4. 'yue-Hant-HK'（繁體中文・廣東話）— 香港繁体字・広東語のSTT/TTS・医療語彙
+ * 5. 'ko-KR'（한국어）
  */
+export const SUPPORTED_LOCALES = [
+  'ja-JP',
+  'en-US',
+  'cmn-Hans-CN',
+  'yue-Hant-HK',
+  'ko-KR',
+] as const;
+
+export type SupportedLocale = (typeof SUPPORTED_LOCALES)[number];
+
+/** 病院窓口側（国内医療機関）の基準言語。受付提示カード等の上段に常時表示する。 */
+export const HOSPITAL_LOCALE: SupportedLocale = 'ja-JP';
+
+export const DEFAULT_USER_LOCALE: SupportedLocale = 'ja-JP';
+
 export const USER_LANGUAGES = ['ja', 'en'] as const;
 
 export type UserLanguage = (typeof USER_LANGUAGES)[number];
@@ -11,20 +30,75 @@ export type UserLanguage = (typeof USER_LANGUAGES)[number];
 export const DEFAULT_USER_LANGUAGE: UserLanguage = 'ja';
 
 export const USER_LANGUAGE_STORAGE_KEY = 'echobridge.care.userLanguage.v1';
+export const USER_LOCALE_STORAGE_KEY = 'echobridge.care.userLocale.v1';
+
+export function isSupportedLocale(value: unknown): value is SupportedLocale {
+  return typeof value === 'string' && (SUPPORTED_LOCALES as readonly string[]).includes(value);
+}
 
 export function isUserLanguage(value: unknown): value is UserLanguage {
   return typeof value === 'string' && (USER_LANGUAGES as readonly string[]).includes(value);
 }
 
+export function localeToLegacyLanguage(locale: SupportedLocale): UserLanguage {
+  return locale === 'ja-JP' ? 'ja' : 'en';
+}
+
+export function legacyLanguageToLocale(language: UserLanguage): SupportedLocale {
+  return language === 'en' ? 'en-US' : 'ja-JP';
+}
+
+/** 任意の文字列（'ja', 'en', 'zh-CN', 'yue-Hant-HK' 等）を厳密な5言語ロケールへ正規化する。 */
+export function normalizeToSupportedLocale(value: unknown): SupportedLocale {
+  if (isSupportedLocale(value)) return value;
+  if (value === 'ja') return 'ja-JP';
+  if (value === 'en') return 'en-US';
+  if (typeof value === 'string') {
+    const lower = value.toLowerCase();
+    if (lower.startsWith('yue') || lower === 'zh-hk' || lower === 'zh-hant-hk') {
+      return 'yue-Hant-HK';
+    }
+    if (lower.startsWith('cmn') || lower.startsWith('zh')) {
+      return 'cmn-Hans-CN';
+    }
+    if (lower.startsWith('ko')) return 'ko-KR';
+    if (lower.startsWith('en')) return 'en-US';
+    if (lower.startsWith('ja')) return 'ja-JP';
+  }
+  return DEFAULT_USER_LOCALE;
+}
+
 const listeners = new Set<() => void>();
 let memoryLanguage: UserLanguage | null = null;
+let memoryLocale: SupportedLocale | null = null;
+
+export function loadUserLocale(): SupportedLocale {
+  if (memoryLocale !== null) return memoryLocale;
+  if (typeof window === 'undefined') return DEFAULT_USER_LOCALE;
+  try {
+    const rawLocale = window.localStorage?.getItem(USER_LOCALE_STORAGE_KEY);
+    if (isSupportedLocale(rawLocale)) return rawLocale;
+    const rawLang = window.localStorage?.getItem(USER_LANGUAGE_STORAGE_KEY);
+    if (isUserLanguage(rawLang)) return legacyLanguageToLocale(rawLang);
+    return DEFAULT_USER_LOCALE;
+  } catch {
+    return DEFAULT_USER_LOCALE;
+  }
+}
+
+export function getServerUserLocale(): SupportedLocale {
+  return DEFAULT_USER_LOCALE;
+}
 
 export function loadUserLanguage(): UserLanguage {
   if (memoryLanguage !== null) return memoryLanguage;
   if (typeof window === 'undefined') return DEFAULT_USER_LANGUAGE;
   try {
     const raw = window.localStorage?.getItem(USER_LANGUAGE_STORAGE_KEY);
-    return isUserLanguage(raw) ? raw : DEFAULT_USER_LANGUAGE;
+    if (isUserLanguage(raw)) return raw;
+    const rawLocale = window.localStorage?.getItem(USER_LOCALE_STORAGE_KEY);
+    if (isSupportedLocale(rawLocale)) return localeToLegacyLanguage(rawLocale);
+    return DEFAULT_USER_LANGUAGE;
   } catch {
     return DEFAULT_USER_LANGUAGE;
   }
@@ -34,12 +108,33 @@ export function getServerUserLanguage(): UserLanguage {
   return DEFAULT_USER_LANGUAGE;
 }
 
+export function saveUserLocale(locale: SupportedLocale): void {
+  const legacy = localeToLegacyLanguage(locale);
+  memoryLocale = locale;
+  memoryLanguage = legacy;
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage?.setItem(USER_LOCALE_STORAGE_KEY, locale);
+      window.localStorage?.setItem(USER_LANGUAGE_STORAGE_KEY, legacy);
+      memoryLocale = null;
+      memoryLanguage = null;
+    } catch {
+      // プライベートブラウジング等で localStorage が使えない場合はメモリに保持する。
+    }
+  }
+  listeners.forEach((listener) => listener());
+}
+
 export function saveUserLanguage(language: UserLanguage): void {
+  const mappedLocale = legacyLanguageToLocale(language);
   memoryLanguage = language;
+  memoryLocale = mappedLocale;
   if (typeof window !== 'undefined') {
     try {
       window.localStorage?.setItem(USER_LANGUAGE_STORAGE_KEY, language);
+      window.localStorage?.setItem(USER_LOCALE_STORAGE_KEY, mappedLocale);
       memoryLanguage = null;
+      memoryLocale = null;
     } catch {
       // プライベートブラウジング等で localStorage が使えない場合はメモリに保持する。
     }
@@ -49,9 +144,11 @@ export function saveUserLanguage(language: UserLanguage): void {
 
 export function clearUserLanguage(): void {
   memoryLanguage = null;
+  memoryLocale = null;
   if (typeof window !== 'undefined') {
     try {
       window.localStorage?.removeItem(USER_LANGUAGE_STORAGE_KEY);
+      window.localStorage?.removeItem(USER_LOCALE_STORAGE_KEY);
     } catch {
       // ignore
     }
@@ -67,7 +164,13 @@ export function subscribeUserLanguage(listener: () => void): () => void {
     };
   }
   const onStorage = (event: StorageEvent) => {
-    if (event.key === USER_LANGUAGE_STORAGE_KEY || event.key === null) listener();
+    if (
+      event.key === USER_LANGUAGE_STORAGE_KEY ||
+      event.key === USER_LOCALE_STORAGE_KEY ||
+      event.key === null
+    ) {
+      listener();
+    }
   };
   window.addEventListener('storage', onStorage);
   return () => {

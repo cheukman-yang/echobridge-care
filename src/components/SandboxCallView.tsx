@@ -47,13 +47,14 @@ import type {
 } from '@/lib/careTypes';
 import { requestDraftPolish } from '@/lib/draftPolish';
 import { requestConsultReset, requestHomeHubReset } from '@/lib/homeReset';
-import { SANDBOX_QUICK_PHRASES } from '@/lib/i18n';
+import { SANDBOX_QUICK_PHRASES, getLocalePreset } from '@/lib/i18n';
 import type { UserLanguage } from '@/lib/userLanguage';
 import { AppointmentReviewCard } from './AppointmentReviewCard';
 import { CareAiModeBadge } from './CareAiModeBadge';
 import { useCareCustomPhrases } from './CustomPhrases';
 import { LocalStorageBadge } from './LocalStorageBadge';
 import { QuickPhraseRail } from './QuickPhraseRail';
+import { SameDayVisitPanel } from './SameDayVisitPanel';
 import { Notice, SectionHeading, actionCueClass, buttonClass, cx } from './ui';
 
 interface SandboxCallViewProps {
@@ -236,7 +237,7 @@ export function SandboxCallView({
   originLocation,
   onAiMeta,
 }: SandboxCallViewProps) {
-  const { userLanguage } = useUserLanguage();
+  const { userLanguage, userLocale } = useUserLanguage();
   const isEn = userLanguage === 'en';
   const activeClinic = clinic ?? SANDBOX_CLINIC;
   const customPhrases = useCareCustomPhrases();
@@ -402,7 +403,7 @@ export function SandboxCallView({
     setVoiceUnsupportedNotice(null);
     setIsVoiceRecording(true);
     const session = startBrowserSpeechRecognition({
-      lang: isEn ? 'en-US' : 'ja-JP',
+      lang: getLocalePreset(userLocale).sttBcp47,
       onInterim: (text) => setInputText(text),
       onFinal: (text) => setInputText(text),
       onError: () => setIsVoiceRecording(false),
@@ -555,6 +556,7 @@ export function SandboxCallView({
       clinicName: activeClinic.name,
       clinicNameEn: activeClinic.nameEn,
       address: resolved.appointment.address || activeClinic.address,
+      phone: activeClinic.phone,
       originLocation: originLocation?.trim() || undefined,
       date: resolved.appointment.date,
       startTime: resolved.appointment.startTime,
@@ -563,6 +565,7 @@ export function SandboxCallView({
       departmentLabel: departmentLabel?.trim() || activeClinic.departments[0] || '',
       turns,
       userLanguage,
+      userLocale,
     });
     setSavedReservationLocally(persisted);
   };
@@ -903,6 +906,20 @@ export function SandboxCallView({
               </button>
             </div>
           )}
+
+          {/* Step 5：予約完了後すぐに使える「当日受診モード（受付提示カード・持ち物・筆談・埋め込みマップ）」 */}
+          <SameDayVisitPanel
+            clinic={activeClinic}
+            symptomsMemo={symptomsMemo?.trim() || intent.trim()}
+            departmentLabel={departmentLabel?.trim() || activeClinic.departments[0] || ''}
+            appointmentDateTimeLabel={
+              [appointmentResult.appointment.date, appointmentResult.appointment.startTime]
+                .filter(Boolean)
+                .join(' ') || undefined
+            }
+            defaultExpanded={false}
+            testId="completed-step5-panel"
+          />
         </div>
       </div>
     );

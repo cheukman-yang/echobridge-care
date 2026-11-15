@@ -7,9 +7,18 @@ import type { SpeechVoice } from './callProtocol';
  * - STT: ブラウザの Web Speech API（`SpeechRecognition` / `webkitSpeechRecognition`）を使い、医師用Push-to-Talk（ja-JP）と患者音声入力（ja-JP / en-US）を支援する。
  */
 
+export type CareSpeechLang =
+  | 'ja-JP'
+  | 'en-US'
+  | 'cmn-Hans-CN'
+  | 'yue-Hant-HK'
+  | 'ko-KR'
+  | 'zh-CN'
+  | 'zh-HK';
+
 export interface SpeakCareOptions {
   voice?: SpeechVoice;
-  lang?: 'ja-JP' | 'en-US';
+  lang?: CareSpeechLang;
   onStart?: () => void;
   onEnd?: () => void;
 }
@@ -42,7 +51,13 @@ export function stopCareSpeech(): void {
   }
 }
 
-function speakWithBrowser(text: string, lang: 'ja-JP' | 'en-US', options: SpeakCareOptions): boolean {
+export function resolveBrowserTtsTag(lang: CareSpeechLang): string {
+  if (lang === 'cmn-Hans-CN') return 'zh-CN';
+  if (lang === 'yue-Hant-HK') return 'zh-HK';
+  return lang;
+}
+
+function speakWithBrowser(text: string, lang: CareSpeechLang, options: SpeakCareOptions): boolean {
   if (typeof window === 'undefined' || !('speechSynthesis' in window) || typeof SpeechSynthesisUtterance === 'undefined') {
     options.onEnd?.();
     return false;
@@ -50,11 +65,26 @@ function speakWithBrowser(text: string, lang: 'ja-JP' | 'en-US', options: SpeakC
   try {
     window.speechSynthesis.cancel();
     const utterance = new SpeechSynthesisUtterance(text);
-    utterance.lang = lang;
+    const resolvedTag = resolveBrowserTtsTag(lang);
+    utterance.lang = resolvedTag;
     utterance.rate = 1.0;
-    const prefix = lang.slice(0, 2).toLowerCase();
+    const normalizedTarget = resolvedTag.toLowerCase();
     const voices = typeof window.speechSynthesis.getVoices === 'function' ? window.speechSynthesis.getVoices() : [];
-    const matched = voices.find((candidate) => candidate.lang.replace('_', '-').toLowerCase().startsWith(prefix));
+    // 普通話（zh-cn / cmn）と広東語（zh-hk / yue）を混同しないよう完全一致を優先し、次に前方一致を探す
+    const exactMatched = voices.find(
+      (candidate) => candidate.lang.replace('_', '-').toLowerCase() === normalizedTarget,
+    );
+    const fallbackPrefix =
+      normalizedTarget === 'zh-hk'
+        ? 'yue'
+        : normalizedTarget === 'zh-cn'
+        ? 'cmn'
+        : normalizedTarget.slice(0, 2);
+    const matched =
+      exactMatched ??
+      voices.find((candidate) =>
+        candidate.lang.replace('_', '-').toLowerCase().startsWith(fallbackPrefix),
+      );
     if (matched) utterance.voice = matched;
     utterance.onstart = () => options.onStart?.();
     utterance.onend = () => options.onEnd?.();
@@ -187,7 +217,7 @@ export interface BrowserSpeechSession {
 }
 
 export interface StartBrowserSpeechOptions {
-  lang: 'ja-JP' | 'en-US';
+  lang: CareSpeechLang;
   onInterim?: (text: string) => void;
   onFinal: (text: string) => void;
   onError?: (reason: string) => void;

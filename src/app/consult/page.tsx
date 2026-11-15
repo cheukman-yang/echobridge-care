@@ -953,6 +953,7 @@ function FaceToFaceConsultContent() {
   return (
     <div className="flex h-dvh flex-col bg-canvas">
       <AppHeader
+        showLocaleSwitcher={phase !== 'active'}
         compactOnMobile={phase === 'active'}
         slim={phase === 'active'}
         status={

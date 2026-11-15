@@ -12,7 +12,7 @@ const nextConfig: NextConfig = {
     .filter(Boolean),
   cacheComponents: true,
   partialPrefetching: true,
-  serverExternalPackages: ["@google-cloud/text-to-speech"],
+  serverExternalPackages: ["@google-cloud/text-to-speech", "@google-cloud/firestore"],
   turbopack: {
     rules: {
       "*.css": {

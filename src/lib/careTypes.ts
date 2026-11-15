@@ -1,6 +1,6 @@
 import type { AiMeta } from './aiMeta';
 import type { SuggestionItem } from './callProtocol';
-import type { UserLanguage } from './userLanguage';
+import type { SupportedLocale, UserLanguage } from './userLanguage';
 
 /** 対面診察モードの画面パス。 */
 export const CONSULT_PATH = '/consult';
@@ -16,6 +16,16 @@ export interface ClinicCandidate {
   departmentsEn?: string[];
   address: string;
   addressEn?: string;
+  /** 電話番号（模擬クリニックの場合は外部発信しない案内番号） */
+  phone?: string;
+  /** Google Maps Places API の place_id（取得時のみ） */
+  placeId?: string;
+  /** 現在営業中かどうか（取得時のみ） */
+  openNow?: boolean;
+  /** 最短受診可能枠の案内ラベル */
+  earliestSlotLabel?: string;
+  /** 対応曜日コード ('mon' | 'tue' | 'wed' | 'thu' | 'fri' | 'sat' | 'sun') */
+  supportedWeekdays?: readonly string[];
   /** Google Maps の経路案内・周辺地図検索の両方に共通で渡す実在の基準住所または駅ランドマーク。 */
   mapQuery?: string;
   hours: string;
@@ -34,10 +44,14 @@ export const SANDBOX_CLINIC: ClinicCandidate = {
   name: '[審査・検証用] EchoBridge Care 模擬クリニック',
   nameEn: '[For Review/Testing] EchoBridge Care Mock Clinic',
   isSandbox: true,
-  departments: ['総合内科', '耳鼻咽喉科', '多言語外来（AI模擬受付）'],
-  departmentsEn: ['Internal Medicine', 'ENT', 'Multilingual AI Reception'],
+  departments: ['総合内科', '耳鼻咽喉科', '皮膚科', '小児科', '多言語外来（AI模擬受付）'],
+  departmentsEn: ['Internal Medicine', 'ENT', 'Dermatology', 'Pediatrics', 'Multilingual AI Reception'],
   address: '東京都千代田区丸の内1-9-1 丸の内メディカルプラザ 3階',
   addressEn: 'Marunouchi Medical Plaza 3F, 1-9-1 Marunouchi, Chiyoda-ku, Tokyo',
+  phone: '0000-00-0000（ブラウザ内AI受付・外部発信なし）',
+  openNow: true,
+  earliestSlotLabel: '本日 30分後〜 案内可能（AI模擬枠）',
+  supportedWeekdays: ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'],
   mapQuery: '東京都千代田区丸の内1-9-1',
   hours: '9:00〜18:00（ブラウザ内AI模擬受付ボット常時応答）',
   distanceNote: '東京駅丸の内北口 徒歩2分（架空の検証用施設）',
@@ -155,6 +169,7 @@ export interface SavedReservationRecord {
   clinicName: string;
   clinicNameEn?: string;
   address?: string;
+  phone?: string;
   originLocation?: string;
   date: string | null;
   startTime: string | null;
@@ -163,4 +178,5 @@ export interface SavedReservationRecord {
   departmentLabel?: string;
   turns?: SandboxTurn[];
   userLanguage: UserLanguage;
+  userLocale?: SupportedLocale;
 }
