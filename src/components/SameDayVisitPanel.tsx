@@ -20,6 +20,7 @@ import { CONSULT_PATH, SANDBOX_CLINIC } from '@/lib/careTypes';
 import type { ClinicCandidate, SavedReservationRecord } from '@/lib/careTypes';
 import { requestConsultReset } from '@/lib/homeReset';
 import { getLocalePreset, getPhase1Copy } from '@/lib/i18n';
+import { getWizardUiCopy } from '@/lib/multilingual6Copy';
 import { HOSPITAL_LOCALE } from '@/lib/userLanguage';
 import { actionCueClass, buttonClass, cx } from './ui';
 
@@ -92,6 +93,13 @@ export function SameDayVisitPanel({
   const preset = getLocalePreset(userLocale);
 
   const [isExpanded, setIsExpanded] = useState<boolean>(alwaysExpanded || defaultExpanded);
+  const [prevDefaultExpanded, setPrevDefaultExpanded] = useState<boolean>(defaultExpanded);
+  if (defaultExpanded !== prevDefaultExpanded) {
+    setPrevDefaultExpanded(defaultExpanded);
+    if (defaultExpanded) {
+      setIsExpanded(true);
+    }
+  }
   const [checkedIds, setCheckedIds] = useState<string[]>(() => loadCheckedItems());
   const [activeReplyKey, setActiveReplyKey] = useState<'yes' | 'no' | 'written' | null>(null);
 
@@ -99,28 +107,85 @@ export function SameDayVisitPanel({
 
   const resolvedClinicNameJa =
     reservation?.clinicName || clinic?.name || SANDBOX_CLINIC.name;
+  const isSandboxClinic =
+    Boolean(clinic?.isSandbox) || resolvedClinicNameJa.includes('EchoBridge Care');
   const resolvedClinicNameUser =
-    userLocale === 'en-US' && (reservation?.clinicNameEn || clinic?.nameEn)
-      ? (reservation?.clinicNameEn ?? clinic?.nameEn)!
+    userLocale !== 'ja-JP'
+      ? isSandboxClinic && userLocale !== 'en-US'
+        ? getWizardUiCopy(userLocale).sandboxName
+        : reservation?.clinicNameEn || clinic?.nameEn || resolvedClinicNameJa
       : resolvedClinicNameJa;
   const resolvedAddress =
     reservation?.address || clinic?.address || SANDBOX_CLINIC.address;
   const resolvedPhone =
     reservation?.phone || clinic?.phone || SANDBOX_CLINIC.phone || '';
-  const resolvedDept =
+
+  // 病院側提示カード（ja-JP）用の日本語値（外国語メモがそのまま混入しないようかな判定を行う）
+  const rawDeptCandidate =
     departmentLabel ||
     reservation?.departmentLabel ||
     clinic?.departments?.[0] ||
     '総合内科';
-  const resolvedDateTime =
+  const resolvedDeptJa =
+    userLocale === 'ja-JP' || /[\u3040-\u30ff]|内科|外科|耳鼻|皮膚|小児|整形/.test(rawDeptCandidate)
+      ? rawDeptCandidate
+      : clinic?.departments?.[0] || '総合内科';
+  const rawSlotCandidate = reservation?.preferredSlots?.[0] || '';
+  const resolvedDateTimeJa =
     appointmentDateTimeLabel ||
     (reservation?.date || reservation?.startTime
       ? [reservation.date, reservation.startTime].filter(Boolean).join(' ')
-      : reservation?.preferredSlots?.[0] || '本日（初診受付）');
-  const resolvedSymptoms =
+      : /[\u3040-\u30ff]/.test(rawSlotCandidate)
+      ? rawSlotCandidate
+      : '本日（初診受付）');
+  const rawSymptomsCandidate =
+    symptomsMemo?.trim() || reservation?.symptomsMemo?.trim() || '';
+  const resolvedSymptomsJa =
+    rawSymptomsCandidate && (userLocale === 'ja-JP' || /[\u3040-\u30ff]/.test(rawSymptomsCandidate))
+      ? rawSymptomsCandidate
+      : reservation?.turns?.[0]?.textJa || '発熱・体調不良のため受診を希望しています。';
+
+  // 患者確認用（6言語）デフォルト値
+  const defaultDeptByLocale = {
+    'ja-JP': '総合内科',
+    'en-US': 'General Internal Medicine',
+    'cmn-Hans-CN': '综合内科',
+    'yue-Hant-HK': '綜合內科',
+    'ko-KR': '종합내과',
+    'fr-FR': 'Médecine interne générale',
+  }[userLocale];
+  const defaultDateTimeByLocale = {
+    'ja-JP': '本日（初診受付）',
+    'en-US': 'Today (First Visit)',
+    'cmn-Hans-CN': '今天（初诊挂号）',
+    'yue-Hant-HK': '今日（初診登記）',
+    'ko-KR': '오늘 (초진 접수)',
+    'fr-FR': 'Aujourd’hui (Première visite)',
+  }[userLocale];
+  const defaultSymptomsByLocale = {
+    'ja-JP': '発熱・体調不良のため受診を希望しています。',
+    'en-US': 'Requesting consultation for fever / feeling unwell.',
+    'cmn-Hans-CN': '因发烧及身体不适希望就诊。',
+    'yue-Hant-HK': '因為發燒同身體唔舒服希望睇醫生。',
+    'ko-KR': '발열 및 컨디션 저하로 진료를 희망합니다.',
+    'fr-FR': 'Demande de consultation pour fièvre et malaise général.',
+  }[userLocale];
+
+  const resolvedDeptUser =
+    departmentLabel ||
+    reservation?.departmentLabel ||
+    (userLocale !== 'ja-JP' ? clinic?.departmentsEn?.[0] : undefined) ||
+    clinic?.departments?.[0] ||
+    defaultDeptByLocale;
+  const resolvedDateTimeUser =
+    appointmentDateTimeLabel ||
+    (reservation?.date || reservation?.startTime
+      ? [reservation.date, reservation.startTime].filter(Boolean).join(' ')
+      : reservation?.preferredSlots?.[0] || defaultDateTimeByLocale);
+  const resolvedSymptomsUser =
     symptomsMemo?.trim() ||
     reservation?.symptomsMemo?.trim() ||
-    '発熱・体調不良のため受診を希望しています。';
+    defaultSymptomsByLocale;
 
   const mapQuery = resolveClinicMapQuery(
     clinic ?? {
@@ -132,6 +197,13 @@ export function SameDayVisitPanel({
   const embedMapSrc = buildEmbeddedMapSrc(mapQuery);
 
   const toggleCheckItem = (id: string) => {
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      try {
+        navigator.vibrate(12);
+      } catch {
+        // ignore
+      }
+    }
     setCheckedIds((prev) => {
       const next = prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id];
       saveCheckedItems(next);
@@ -140,6 +212,13 @@ export function SameDayVisitPanel({
   };
 
   const handleQuickCounterReply = (key: 'yes' | 'no' | 'written') => {
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      try {
+        navigator.vibrate(15);
+      } catch {
+        // ignore
+      }
+    }
     setActiveReplyKey(key);
     const phraseObj =
       key === 'yes'
@@ -159,18 +238,29 @@ export function SameDayVisitPanel({
       ? copy.quickReplyWritten
       : null;
 
+  const activeReplyBannerLabel = {
+    'ja-JP': '🇯🇵 窓口提示 ＆ 音声読み上げ',
+    'en-US': '🇯🇵 Show to Reception & Japanese Audio',
+    'cmn-Hans-CN': '🇯🇵 出示给前台 ＆ 日语语音朗读',
+    'yue-Hant-HK': '🇯🇵 出示畀登記處 ＆ 日語發聲',
+    'ko-KR': '🇯🇵 창구 제시 ＆ 일본어 음성 재생',
+    'fr-FR': '🇯🇵 Afficher au guichet & Audio japonais',
+  }[userLocale];
+
   const patientConfirmationSummaryByLocale = (() => {
     switch (userLocale) {
       case 'ja-JP':
-        return `予約先：${resolvedClinicNameJa}（${resolvedDept}）／ 日時：${resolvedDateTime} ／ 症状メモ：${resolvedSymptoms}`;
+        return `予約先：${resolvedClinicNameJa}（${resolvedDeptUser}）／ 日時：${resolvedDateTimeUser} ／ 症状メモ：${resolvedSymptomsUser}`;
       case 'en-US':
-        return `Clinic: ${resolvedClinicNameUser} (${resolvedDept}) · Slot: ${resolvedDateTime} · Note: ${resolvedSymptoms}`;
+        return `Clinic: ${resolvedClinicNameUser} (${resolvedDeptUser}) · Slot: ${resolvedDateTimeUser} · Note: ${resolvedSymptomsUser}`;
       case 'cmn-Hans-CN':
-        return `就诊医院：${resolvedClinicNameJa}（${resolvedDept}）· 预约时间：${resolvedDateTime} · 症状备注：${resolvedSymptoms}`;
+        return `就诊医院：${resolvedClinicNameUser}（${resolvedDeptUser}）· 预约时间：${resolvedDateTimeUser} · 症状备注：${resolvedSymptomsUser}`;
       case 'yue-Hant-HK':
-        return `求診診所：${resolvedClinicNameJa}（${resolvedDept}）· 預約時間：${resolvedDateTime} · 症狀備註：${resolvedSymptoms}`;
+        return `求診診所：${resolvedClinicNameUser}（${resolvedDeptUser}）· 預約時間：${resolvedDateTimeUser} · 症狀備註：${resolvedSymptomsUser}`;
       case 'ko-KR':
-        return `방문 병원: ${resolvedClinicNameJa} (${resolvedDept}) · 예약 일시: ${resolvedDateTime} · 증상 메모: ${resolvedSymptoms}`;
+        return `방문 병원: ${resolvedClinicNameUser} (${resolvedDeptUser}) · 예약 일시: ${resolvedDateTimeUser} · 증상 메모: ${resolvedSymptomsUser}`;
+      case 'fr-FR':
+        return `Clinique : ${resolvedClinicNameUser} (${resolvedDeptUser}) · Créneau : ${resolvedDateTimeUser} · Symptômes : ${resolvedSymptomsUser}`;
     }
   })();
 
@@ -193,7 +283,7 @@ export function SameDayVisitPanel({
               </span>
               {reservation && (
                 <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-900">
-                  📌 {resolvedDateTime}
+                  📌 {resolvedDateTimeUser}
                 </span>
               )}
             </div>
@@ -257,15 +347,15 @@ export function SameDayVisitPanel({
               </p>
               <div className="space-y-1 pt-1 text-[15px] font-bold leading-relaxed text-neutral-900">
                 <p>・医療機関：{resolvedClinicNameJa}</p>
-                <p>・希望診療科：{resolvedDept} ／ 日時：{resolvedDateTime}</p>
-                <p>・症状メモ：{resolvedSymptoms}</p>
+                <p>・希望診療科：{resolvedDeptJa} ／ 日時：{resolvedDateTimeJa}</p>
+                <p>・症状メモ：{resolvedSymptomsJa}</p>
                 <p className="text-[13px] font-bold text-teal-900">
                   ※聴覚・発話または日本語会話のサポートアプリを使用しています。画面の文字またはゆっくりとしたご案内をお願いいたします。
                 </p>
               </div>
             </div>
 
-            {/* 下段：常に患者が選択している言語（5言語いずれか）を併記 */}
+            {/* 下段：常に患者が選択している言語（6言語いずれか）を併記 */}
             <div
               data-testid="reception-card-user"
               className="space-y-1 rounded-xl border border-neutral-400 bg-neutral-50 p-3"
@@ -342,7 +432,7 @@ export function SameDayVisitPanel({
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[11px] font-bold text-teal-800">
-                    🇯🇵 窓口提示 ＆ 音声読み上げ
+                    {activeReplyBannerLabel}
                   </span>
                   <button
                     type="button"

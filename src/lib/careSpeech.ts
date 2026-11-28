@@ -13,6 +13,7 @@ export type CareSpeechLang =
   | 'cmn-Hans-CN'
   | 'yue-Hant-HK'
   | 'ko-KR'
+  | 'fr-FR'
   | 'zh-CN'
   | 'zh-HK';
 

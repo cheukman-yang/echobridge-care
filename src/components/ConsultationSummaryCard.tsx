@@ -25,7 +25,9 @@ import {
 import { SANDBOX_CLINIC } from '@/lib/careTypes';
 import type { ConsultationSummary, ConsultationTurn, DoctorLanguage } from '@/lib/careTypes';
 import { HOME_HUB_RESET_HREF, requestConsultReset, requestHomeHubReset } from '@/lib/homeReset';
-import type { UserLanguage } from '@/lib/userLanguage';
+import { getLocalePreset } from '@/lib/i18n';
+import { getConsultUiCopy, getWizardUiCopy } from '@/lib/multilingual6Copy';
+import type { SupportedLocale, UserLanguage } from '@/lib/userLanguage';
 import { CareAiModeBadge } from './CareAiModeBadge';
 import { LocalStorageBadge } from './LocalStorageBadge';
 import { SectionHeading, buttonClass } from './ui';
@@ -34,6 +36,7 @@ interface ConsultationSummaryCardProps {
   clinicName: string;
   clinicAddress?: string;
   userLanguage?: UserLanguage;
+  userLocale?: SupportedLocale;
   doctorLanguage?: DoctorLanguage;
   summary: ConsultationSummary;
   turns: ConsultationTurn[];
@@ -48,16 +51,31 @@ export function ConsultationSummaryCard({
   clinicName,
   clinicAddress,
   userLanguage: propLanguage,
+  userLocale: propLocale,
   doctorLanguage = 'ja',
   summary,
   turns,
   savedLocally,
   onStartNew,
 }: ConsultationSummaryCardProps) {
-  const { userLanguage: contextLanguage } = useUserLanguage();
-  const activeLanguage = contextLanguage ?? propLanguage ?? 'ja';
+  const { userLanguage: contextLanguage, userLocale: contextLocale } = useUserLanguage();
+  const activeLanguage = propLanguage ?? contextLanguage ?? 'ja';
   const isEn = activeLanguage === 'en';
   const isOverseasEnDoctor = doctorLanguage === 'en';
+
+  const effectiveLocale: SupportedLocale =
+    propLocale ??
+    (activeLanguage === 'ja' || isOverseasEnDoctor
+      ? 'ja-JP'
+      : contextLocale === 'ja-JP'
+      ? 'en-US'
+      : contextLocale);
+  const copy = getConsultUiCopy(effectiveLocale);
+  const preset = getLocalePreset(effectiveLocale);
+  const overseasDoctorPreset = getLocalePreset(
+    contextLocale === 'ja-JP' ? 'en-US' : contextLocale,
+  );
+  const wizardCopy = getWizardUiCopy(effectiveLocale);
 
   const hasExplicitFollowUp = Boolean(
     summary.followUp.spokenText || summary.followUp.recommendedDate,
@@ -71,16 +89,15 @@ export function ConsultationSummaryCard({
     summary.followUp.recommendedStartTime ?? '',
   );
   const [followUpTitle, setFollowUpTitle] = useState<string>(
-    summary.followUp.title ||
-      (isEn ? `Follow-up Visit (${clinicName})` : `再診予定（${clinicName}）`),
+    summary.followUp.title || copy.followUpDefaultTitle(clinicName),
   );
 
   const resolvedDefaultAddress =
     clinicAddress !== undefined && clinicAddress.trim() !== ''
       ? clinicAddress.trim()
       : clinicName.includes('EchoBridge Care')
-        ? isEn && SANDBOX_CLINIC.addressEn
-          ? SANDBOX_CLINIC.addressEn
+        ? effectiveLocale !== 'ja-JP'
+          ? wizardCopy.sandboxAddress
           : SANDBOX_CLINIC.address
         : '';
 
@@ -119,51 +136,57 @@ export function ConsultationSummaryCard({
     requestHomeHubReset();
   };
 
+  const intlDateLocale =
+    effectiveLocale === 'cmn-Hans-CN'
+      ? 'zh-CN'
+      : effectiveLocale === 'yue-Hant-HK'
+      ? 'zh-HK'
+      : effectiveLocale;
+
   return (
     <div className="mx-auto w-full max-w-md space-y-5 px-4 py-6" data-testid="consultation-summary-card">
       <div className="space-y-2">
         <div className="flex flex-wrap items-center gap-2">
-          <CareAiModeBadge ai={summary.ai} compact />
+          <CareAiModeBadge
+            ai={summary.ai}
+            compact
+            languageOverride={activeLanguage}
+            localeOverride={effectiveLocale}
+          />
           {isOverseasEnDoctor && (
             <span className="inline-flex items-center rounded-full bg-voice-soft px-2.5 py-0.5 text-[11px] font-bold text-voice-strong">
-              ✈️ 患者: 日本語 ⇄ 医師: English
+              ✈️ 患者: 日本語 ⇄ 医師: {overseasDoctorPreset.nativeName}
             </span>
           )}
         </div>
-        <h1 className="text-[22px] font-bold leading-snug text-ink">
-          {isEn ? 'Consultation Summary & Follow-up' : '診察内容の要約・次回受診メモ'}
-        </h1>
+        <h1 className="text-[22px] font-bold leading-snug text-ink">{copy.summaryCardTitle}</h1>
         <p className="text-[13px] text-ink-2">
-          {savedLocally
-            ? isEn
-              ? 'Your consultation transcript and structured summary were safely saved in this browser (localStorage).'
-              : '診察ログと構造化要約をこの端末のブラウザ（localStorage）に安全に保存しました。'
-            : isEn
-            ? 'Browser storage is restricted in this mode, but you can review your summary below.'
-            : 'ブラウザの設定により端末保存が制限されていますが、この画面で内容を確認できます。'}
+          {savedLocally ? copy.summarySavedDesc : copy.summaryRestrictedDesc}
         </p>
       </div>
 
-      <LocalStorageBadge />
+      <LocalStorageBadge localeOverride={effectiveLocale} />
 
       {/* 1. 主訴 */}
       <section className="space-y-2 rounded-xl border border-line bg-surface p-4">
         <div className="flex items-center gap-2">
           <ClipboardList className="size-4 shrink-0 text-voice-strong" aria-hidden />
-          <h2 className="text-[15px] font-bold text-ink">
-            {isEn ? 'Chief Complaint' : '主訴'}
-          </h2>
+          <h2 className="text-[15px] font-bold text-ink">{copy.chiefComplaintHeading}</h2>
         </div>
         {isEn && summary.chiefComplaintEn ? (
           <>
-            <p className="text-[15px] font-bold leading-relaxed text-ink">🇺🇸 {summary.chiefComplaintEn}</p>
+            <p className="text-[15px] font-bold leading-relaxed text-ink">
+              {preset.flag} {summary.chiefComplaintEn}
+            </p>
             <p className="text-[13px] leading-relaxed text-ink-2">🇯🇵 {summary.chiefComplaint}</p>
           </>
         ) : (
           <>
             <p className="text-[15px] leading-relaxed text-ink">{summary.chiefComplaint}</p>
             {isOverseasEnDoctor && summary.chiefComplaintEn && (
-              <p className="text-[12px] leading-relaxed text-ink-2">🇺🇸 {summary.chiefComplaintEn}</p>
+              <p className="text-[12px] leading-relaxed text-ink-2">
+                {overseasDoctorPreset.flag} {summary.chiefComplaintEn}
+              </p>
             )}
           </>
         )}
@@ -176,9 +199,7 @@ export function ConsultationSummaryCard({
       >
         <div className="flex items-center gap-2">
           <Stethoscope className="size-4 shrink-0 text-voice-strong" aria-hidden />
-          <h2 className="text-[15px] font-bold text-ink">
-            {isEn ? 'Key Diagnostic Points' : '診断・診察のポイント'}
-          </h2>
+          <h2 className="text-[15px] font-bold text-ink">{copy.diagnosticPointsHeading}</h2>
         </div>
         <ul className="list-disc space-y-1.5 pl-5 text-[14px] leading-relaxed text-ink">
           {summary.diagnosticPoints.map((point, idx) => {
@@ -188,14 +209,18 @@ export function ConsultationSummaryCard({
               <li key={`${idx}-${cleanedPoint}`}>
                 {isEn && enPoint ? (
                   <>
-                    <span className="font-bold">🇺🇸 {enPoint}</span>
+                    <span className="font-bold">
+                      {preset.flag} {enPoint}
+                    </span>
                     <span className="mt-0.5 block text-[12px] text-ink-2">🇯🇵 {cleanedPoint}</span>
                   </>
                 ) : (
                   <>
                     <span>{cleanedPoint}</span>
                     {isOverseasEnDoctor && enPoint && (
-                      <span className="mt-0.5 block text-[12px] text-ink-2">🇺🇸 {enPoint}</span>
+                      <span className="mt-0.5 block text-[12px] text-ink-2">
+                        {overseasDoctorPreset.flag} {enPoint}
+                      </span>
                     )}
                   </>
                 )}
@@ -212,9 +237,7 @@ export function ConsultationSummaryCard({
       >
         <div className="flex items-center gap-2">
           <Pill className="size-4 shrink-0 text-voice-strong" aria-hidden />
-          <h2 className="text-[15px] font-bold text-ink">
-            {isEn ? 'Prescriptions & Instructions' : '処方・療養の指示'}
-          </h2>
+          <h2 className="text-[15px] font-bold text-ink">{copy.prescriptionsHeading}</h2>
         </div>
         <ul className="list-disc space-y-1.5 pl-5 text-[14px] leading-relaxed text-ink">
           {summary.prescriptionsAndInstructions.map((item, idx) => {
@@ -224,14 +247,18 @@ export function ConsultationSummaryCard({
               <li key={`${idx}-${cleanedItem}`}>
                 {isEn && enItem ? (
                   <>
-                    <span className="font-bold">🇺🇸 {enItem}</span>
+                    <span className="font-bold">
+                      {preset.flag} {enItem}
+                    </span>
                     <span className="mt-0.5 block text-[12px] text-ink-2">🇯🇵 {cleanedItem}</span>
                   </>
                 ) : (
                   <>
                     <span>{cleanedItem}</span>
                     {isOverseasEnDoctor && enItem && (
-                      <span className="mt-0.5 block text-[12px] text-ink-2">🇺🇸 {enItem}</span>
+                      <span className="mt-0.5 block text-[12px] text-ink-2">
+                        {overseasDoctorPreset.flag} {enItem}
+                      </span>
                     )}
                   </>
                 )}
@@ -246,22 +273,14 @@ export function ConsultationSummaryCard({
         aria-labelledby="followup-calendar-heading"
         className="space-y-3 rounded-xl border border-voice/40 bg-voice-soft p-4"
       >
-        <SectionHeading id="followup-calendar-heading">
-          {isEn ? 'Next Visit / Follow-up Calendar' : '次回受診（再診）のカレンダー登録'}
-        </SectionHeading>
+        <SectionHeading id="followup-calendar-heading">{copy.followUpHeading}</SectionHeading>
 
         {summary.followUp.spokenText ? (
           <p className="rounded-lg bg-surface px-3 py-2 text-[13px] font-bold text-voice-strong">
-            {isEn
-              ? `Extracted from conversation: "${summary.followUp.spokenText}"`
-              : `会話からの抽出：「${summary.followUp.spokenText}」`}
+            {copy.followUpExtracted(summary.followUp.spokenText)}
           </p>
         ) : (
-          <p className="text-[13px] text-ink-2">
-            {isEn
-              ? 'No explicit follow-up timeframe was mentioned during this consultation.'
-              : '対話内で明確な次回受診時期の指示はありませんでした。'}
-          </p>
+          <p className="text-[13px] text-ink-2">{copy.followUpNone}</p>
         )}
 
         {!isFollowUpOpen ? (
@@ -272,18 +291,14 @@ export function ConsultationSummaryCard({
             className={buttonClass('accent', 'md', 'w-full text-[13px]')}
           >
             <Plus className="size-4 shrink-0 text-voice-strong" aria-hidden />
-            <span>
-              {isEn
-                ? '＋ Manually Add a Next Visit to Calendar (Optional)'
-                : '＋ 必要に応じて次回の受診予定を手動で登録する'}
-            </span>
+            <span>{copy.followUpManualExpandBtn}</span>
           </button>
         ) : (
           <>
             <div className="space-y-2.5">
               <label className="block space-y-1">
                 <span className="block text-[12px] font-bold text-ink-2">
-                  {isEn ? 'Event Title' : '予定タイトル'}
+                  {copy.followUpTitleLabel}
                 </span>
                 <input
                   type="text"
@@ -296,19 +311,15 @@ export function ConsultationSummaryCard({
               <label className="block space-y-1">
                 <span className="flex items-center gap-1 text-[12px] font-bold text-ink-2">
                   <MapPin className="size-3.5 shrink-0 text-voice-strong" aria-hidden />
-                  <span>{isEn ? 'Clinic Address / Location' : '医療機関の住所（場所）'}</span>
+                  <span>{copy.followUpAddressLabel}</span>
                 </span>
                 <input
                   type="text"
                   data-testid="followup-clinic-address-input"
-                  aria-label={isEn ? 'Clinic Address / Location' : '医療機関の住所（場所）'}
+                  aria-label={copy.followUpAddressLabel}
                   value={followUpAddress}
                   onChange={(event) => setFollowUpAddress(event.target.value)}
-                  placeholder={
-                    isEn
-                      ? 'e.g., 1-9-1 Marunouchi, Chiyoda-ku, Tokyo'
-                      : '例：東京都千代田区丸の内1-9-1'
-                  }
+                  placeholder={copy.followUpAddressPlaceholder}
                   className="min-h-11 w-full rounded-lg border border-line-strong bg-surface px-3 text-[14px] text-ink"
                 />
               </label>
@@ -316,11 +327,11 @@ export function ConsultationSummaryCard({
               <div className="grid grid-cols-2 gap-2.5">
                 <label className="block space-y-1">
                   <span className="block text-[12px] font-bold text-ink-2">
-                    {isEn ? 'Follow-up Date' : '再診予定日'}
+                    {copy.followUpDateLabel}
                   </span>
                   <input
                     type="date"
-                    aria-label={isEn ? 'Follow-up Date' : '再診予定日'}
+                    aria-label={copy.followUpDateLabel}
                     value={followUpDate}
                     onChange={(event) => setFollowUpDate(event.target.value)}
                     className="min-h-11 w-full rounded-lg border border-line-strong bg-surface px-3 text-[14px] text-ink"
@@ -328,11 +339,11 @@ export function ConsultationSummaryCard({
                 </label>
                 <label className="block space-y-1">
                   <span className="block text-[12px] font-bold text-ink-2">
-                    {isEn ? 'Start Time' : '開始時刻'}
+                    {copy.followUpTimeLabel}
                   </span>
                   <input
                     type="time"
-                    aria-label={isEn ? 'Start Time' : '開始時刻'}
+                    aria-label={copy.followUpTimeLabel}
                     value={followUpTime}
                     onChange={(event) => setFollowUpTime(event.target.value)}
                     className="min-h-11 w-full rounded-lg border border-line-strong bg-surface px-3 text-[14px] text-ink"
@@ -342,23 +353,24 @@ export function ConsultationSummaryCard({
 
               {isValidDate(followUpDate) && (
                 <p className="text-[13px] font-bold text-ink">
-                  {isEn
-                    ? new Date(`${followUpDate}T00:00:00+09:00`).toLocaleDateString('en-US', {
-                        weekday: 'short',
-                        year: 'numeric',
-                        month: 'short',
-                        day: 'numeric',
-                        timeZone: 'Asia/Tokyo',
-                      })
-                    : formatDateJa(followUpDate)}
+                  {effectiveLocale === 'ja-JP'
+                    ? formatDateJa(followUpDate)
+                    : new Date(`${followUpDate}T00:00:00+09:00`).toLocaleDateString(
+                        intlDateLocale,
+                        {
+                          weekday: 'short',
+                          year: 'numeric',
+                          month: 'short',
+                          day: 'numeric',
+                          timeZone: 'Asia/Tokyo',
+                        },
+                      )}
                 </p>
               )}
 
               {isAllDayFollowUp && (
                 <p className="text-[12px] text-ink-2" data-testid="followup-allday-hint">
-                  {isEn
-                    ? 'No specific time was stated — registers as an All-Day event (or select a time above).'
-                    : '会話内で時刻の指定がないため「終日予定」として登録します（時刻を入力すると時間指定になります）。'}
+                  {copy.followUpAllDayHint}
                 </p>
               )}
             </div>
@@ -372,9 +384,7 @@ export function ConsultationSummaryCard({
                 className={buttonClass('primary', 'lg', 'w-full')}
               >
                 <CalendarPlus className="size-5 shrink-0" aria-hidden />
-                <span>
-                  {isEn ? 'Add Follow-up to Google Calendar' : 'Google Calendar に再診予定を登録'}
-                </span>
+                <span>{copy.followUpAddCalendarBtn}</span>
               </a>
             )}
 
@@ -384,7 +394,7 @@ export function ConsultationSummaryCard({
               rel="noopener noreferrer"
               className="inline-block text-[13px] font-bold text-voice-strong underline underline-offset-2"
             >
-              {isEn ? 'View this day in Google Calendar' : 'この日のGoogleカレンダー予定を確認する'}
+              {copy.followUpViewDayLink}
             </a>
           </>
         )}
@@ -393,13 +403,9 @@ export function ConsultationSummaryCard({
       {/* 対話ログ控え */}
       <details className="rounded-xl border border-line bg-surface">
         <summary className="flex min-h-11 cursor-pointer items-center justify-between px-4 py-3 text-[14px] font-bold text-ink">
-          <span>
-            {isEn
-              ? 'View Consultation Transcript (Saved Locally)'
-              : '対面診察の対話ログを見る（端末ローカル保存）'}
-          </span>
+          <span>{copy.transcriptAccordionTitle}</span>
           <span className="shrink-0 font-normal text-ink-2">
-            {isEn ? `${turns.length} turns` : `${turns.length}件`}
+            {copy.transcriptCountLabel(turns.length)}
           </span>
         </summary>
         <ol className="space-y-2.5 border-t border-line px-4 py-3 text-[14px]">
@@ -407,17 +413,17 @@ export function ConsultationSummaryCard({
             <li key={turn.id} className="space-y-0.5">
               <p className="text-[12px] font-bold text-ink-2">
                 {turn.speaker === 'doctor'
-                  ? isEn
-                    ? 'Doctor'
-                    : isOverseasEnDoctor
+                  ? isOverseasEnDoctor
                     ? '医師（English）'
-                    : '医師'
-                  : isEn
-                  ? 'You (Patient)'
-                  : '患者（あなた）'}
+                    : copy.speakerDoctor
+                  : copy.speakerPatient}
               </p>
               <p className="text-ink">{turn.japaneseText}</p>
-              {turn.englishText && <p className="text-[12px] text-ink-2">🇺🇸 {turn.englishText}</p>}
+              {turn.englishText && (
+                <p className="text-[12px] text-ink-2">
+                  {isOverseasEnDoctor ? '🇺🇸' : preset.flag} {turn.englishText}
+                </p>
+              )}
             </li>
           ))}
         </ol>
@@ -431,12 +437,12 @@ export function ConsultationSummaryCard({
           className={buttonClass('primary', 'lg', 'w-full')}
         >
           <Home className="size-4 shrink-0" aria-hidden />
-          <span>{isEn ? 'Back to Home' : 'トップへ戻る'}</span>
+          <span>{copy.backToHomeBtn}</span>
         </Link>
 
         <button type="button" onClick={onStartNew} className={buttonClass('secondary', 'md', 'w-full')}>
           <RotateCcw className="size-4 shrink-0" aria-hidden />
-          <span>{isEn ? 'Start Another Consultation' : '新しい対面診察を始める'}</span>
+          <span>{copy.startAnotherConsultBtn}</span>
         </button>
       </div>
     </div>

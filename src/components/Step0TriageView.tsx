@@ -8,8 +8,6 @@ import {
   CheckCircle2,
   FileCheck2,
   LoaderCircle,
-  MapPin,
-  Navigation,
   PhoneCall,
   RefreshCw,
   ShieldAlert,
@@ -19,38 +17,30 @@ import {
   Wand2,
 } from 'lucide-react';
 import { useUserLanguage } from '@/contexts/UserLanguageContext';
-import { SANDBOX_CLINIC } from '@/lib/careTypes';
-import type { ClinicCandidate } from '@/lib/careTypes';
+import { triggerHaptic } from '@/lib/haptics';
 import {
   CARE_EXAMPLES_5,
   DEPARTMENT_LABELS_5,
   getLocalePreset,
   getPhase1Copy,
 } from '@/lib/i18n';
-import type { SmartPlacesResponse } from '@/lib/placesService';
-import { buildSlotLabelForTimeFilter } from '@/lib/placesService';
+import { getGuideCoachCopy } from '@/lib/multilingual6Copy';
 import { CLIENT_QUICK_SYMPTOM_TAGS } from '@/lib/triage/types';
 import type {
   SymptomCode,
   TriageEvaluationResult,
   TriageQaItem,
 } from '@/lib/triage/types';
-import { LanguageSelector } from './LanguageSelector';
-import { Notice, actionCueClass, buttonClass, cx } from './ui';
+import type { SupportedLocale } from '@/lib/userLanguage';
+import { FloatingGuideBadge } from './FloatingGuideBadge';
+import { Notice, actionCueClass, buttonClass, cx, spotlightCardClass } from './ui';
 
 export interface Step0ProceedPayload {
   triage: TriageEvaluationResult;
-  places: ClinicCandidate[];
-  placesSource: 'google_places' | 'mock_fallback';
-  resolvedSlotLabel: string;
   symptomsText: string;
-  area: string;
-  originLocation: string;
 }
 
 interface Step0TriageViewProps {
-  initialArea?: string;
-  initialOrigin?: string;
   initialSymptoms?: string;
   onProceedToStep1: (payload: Step0ProceedPayload) => void;
 }
@@ -69,21 +59,29 @@ function buildClientEmergencyOrStandardFallback(params: {
   const isEmergency =
     selectedTags.includes('chest_pain') ||
     selectedTags.includes('dyspnea') ||
-    /胸痛|胸の痛み|息苦し|呼吸困難|意識|麻痺|chest pain|shortness of breath|difficulty breathing|剧烈胸痛|呼吸困难|心口劇痛|唞唔到氣|가슴 통증|호흡곤란/.test(
+    /胸痛|胸の痛み|息苦し|呼吸困難|意識|麻痺|chest pain|shortness of breath|difficulty breathing|douleur thoracique|essoufflement|剧烈胸痛|呼吸困难|心口劇痛|唞唔到氣|가슴 통증|호흡곤란/.test(
       lower,
     );
 
   const isSkin =
     selectedTags.includes('rash') ||
     hasImage ||
-    /発疹|赤み|かゆみ|rash|redness|红疹|皮疹|紅疹|발진/.test(lower);
+    /発疹|赤み|かゆみ|rash|redness|éruption|rougeur|红疹|皮疹|紅疹|발진/.test(lower);
 
   const deptChoice = isEmergency ? 'internal' : isSkin ? 'dermatology' : 'internal';
   const deptJa = isEmergency
     ? '救急外来（循環器・救急科）'
     : DEPARTMENT_LABELS_5[deptChoice]['ja-JP'];
+  const emergencyDeptByLocale: Record<SupportedLocale, string> = {
+    'ja-JP': '救急外来（循環器・救急科）',
+    'en-US': 'Emergency Department (119)',
+    'cmn-Hans-CN': '急诊科（119急救）',
+    'yue-Hant-HK': '急症室（119救護車）',
+    'ko-KR': '응급실 (119 구급)',
+    'fr-FR': 'Service des urgences (119)',
+  };
   const deptUser = isEmergency
-    ? 'Emergency Department (119)'
+    ? emergencyDeptByLocale[userLocale]
     : DEPARTMENT_LABELS_5[deptChoice][userLocale];
 
   const code: SymptomCode = isEmergency
@@ -100,9 +98,57 @@ function buildClientEmergencyOrStandardFallback(params: {
     ? '総務省消防庁『救急車利用マニュアル』 / FDMA Ambulance Guide'
     : '厚生労働省・総務省消防庁『#7119 緊急度判定プロトコル』';
 
-  const memoJa = symptomsText.trim()
-    ? `患者申告症状：${symptomsText.trim()}`
-    : '患者選択タグによる受診相談';
+  const hasKana = /[\u3040-\u30ff]/.test(symptomsText);
+  const memoJa =
+    symptomsText.trim() && (userLocale === 'ja-JP' || hasKana)
+      ? `患者申告症状：${symptomsText.trim()}`
+      : isEmergency
+      ? '激しい胸痛・呼吸苦の申告あり'
+      : isSkin
+      ? '皮膚症状・添付画像による受診相談'
+      : '発熱・体調不良に関する受診相談';
+
+  const photoObsByLocale: Record<SupportedLocale, string> = {
+    'ja-JP': '添付画像あり：患部またはお薬手帳の客観的記録あり（病名判定なし）',
+    'en-US': 'Photo attached: Objective appearance logged for doctor review (non-diagnostic).',
+    'cmn-Hans-CN': '已附照片：已记录患处或药物手册的客观外观供医生参考（不做病名诊断）。',
+    'yue-Hant-HK': '已附相片：已記錄患處或藥袋外觀供醫生參考（唔會斷症）。',
+    'ko-KR': '사진 첨부됨: 의사 확인용 객관적 외관 기록 완료 (병명 진단 없음).',
+    'fr-FR': 'Photo jointe : Observation objective enregistrée pour le médecin (sans diagnostic).',
+  };
+  const emergencyLabelByLocale: Record<SupportedLocale, string> = {
+    'ja-JP': '激しい胸痛・呼吸苦',
+    'en-US': 'Emergency Red-Flag Symptom',
+    'cmn-Hans-CN': '剧烈胸痛・呼吸困难（紧急红旗症状）',
+    'yue-Hant-HK': '劇烈心口痛・呼吸困難（緊急紅旗症狀）',
+    'ko-KR': '심한 흉통 · 호흡곤란 (응급 위험 신호)',
+    'fr-FR': 'Symptôme d’urgence vitale (douleur thoracique / dyspnée)',
+  };
+  const actionGuideByLocale: Record<SupportedLocale, string> = isEmergency
+    ? {
+        'ja-JP': '直ちに119番で救急車を要請してください。',
+        'en-US': 'Call 119 immediately for an ambulance.',
+        'cmn-Hans-CN': '请立即拨打 119 呼叫救护车。',
+        'yue-Hant-HK': '請即刻打 119 叫救護車。',
+        'ko-KR': '즉시 119에 전화해 구급차를 요청하세요.',
+        'fr-FR': 'Appelez immédiatement le 119 pour demander une ambulance.',
+      }
+    : {
+        'ja-JP': '推奨診療科のクリニックを予約して受診してください。',
+        'en-US': 'Proceed to smart clinic search for an outpatient visit.',
+        'cmn-Hans-CN': '请前往智能诊所检索，预约推荐科室就诊。',
+        'yue-Hant-HK': '請前往智能診所搜尋，預約建議專科求診。',
+        'ko-KR': '스마트 병원 검색으로 이동해 권장 진료과 외래를 예약하세요.',
+        'fr-FR': 'Passez à la recherche de cliniques pour prendre rendez-vous.',
+      };
+  const emergencyPatientCardPrefix: Record<SupportedLocale, string> = {
+    'ja-JP': '【119番 緊急カード】周囲の方や救急隊員にこの画面を見せてください。',
+    'en-US': '[119 Emergency] Show this card to paramedics or people nearby.',
+    'cmn-Hans-CN': '【119 急救卡】请将此画面出示给周围人员或急救队员。',
+    'yue-Hant-HK': '【119 急救卡】請將呢個畫面畀身邊嘅人或者救護員睇。',
+    'ko-KR': '[119 응급 카드] 주변 사람이나 구급대원에게 이 화면을 보여주세요.',
+    'fr-FR': '[Urgence 119] Montrez cet écran aux secours ou aux personnes autour de vous.',
+  };
 
   return {
     urgency_level: isEmergency ? 'EMERGENCY' : 'STANDARD',
@@ -111,12 +157,8 @@ function buildClientEmergencyOrStandardFallback(params: {
     recommended_department_ja: deptJa,
     recommended_department_user: deptUser,
     department_choice: deptChoice,
-    visual_observations: hasImage
-      ? ['Photo attached: Objective appearance logged for doctor review (non-diagnostic).']
-      : [],
-    visual_observations_ja: hasImage
-      ? ['添付画像あり：患部またはお薬手帳の客観的記録あり（病名判定なし）']
-      : [],
+    visual_observations: hasImage ? [photoObsByLocale[userLocale]] : [],
+    visual_observations_ja: hasImage ? [photoObsByLocale['ja-JP']] : [],
     follow_up_questions: [],
     objective_symptom_memo_ja: memoJa,
     objective_symptom_memo_user: symptomsText.trim() || deptUser,
@@ -128,22 +170,20 @@ function buildClientEmergencyOrStandardFallback(params: {
         urgency_level: isEmergency ? 'EMERGENCY' : 'STANDARD',
         is_red_flag: isEmergency,
         label_ja: isEmergency ? '激しい胸痛・呼吸苦' : '一般外来受診相談',
-        label_user: isEmergency ? 'Emergency Red-Flag Symptom' : deptUser,
+        label_user: isEmergency ? emergencyLabelByLocale[userLocale] : deptUser,
         recommended_department_ja: deptJa,
         recommended_department_user: deptUser,
         action_guide_ja: isEmergency
           ? '直ちに119番で救急車を要請してください。'
           : '推奨診療科のクリニックを予約して受診してください。',
-        action_guide_user: isEmergency
-          ? 'Call 119 immediately for an ambulance.'
-          : 'Proceed to smart clinic search for an outpatient visit.',
+        action_guide_user: actionGuideByLocale[userLocale],
       },
     ],
     protocol_data_source: 'local_master',
     emergency_card: isEmergency
       ? {
           japaneseText: `【救急要請・周囲の方へ】急病のため 119番（救急車）の要請をお願いします。\n【申告メモ】${memoJa}`,
-          patientText: `[119 Emergency] Show this card to paramedics or people nearby.\n${symptomsText.trim()}`,
+          patientText: `${emergencyPatientCardPrefix[userLocale]}\n${symptomsText.trim()}`,
           protocolIds: [protocolId],
         }
       : null,
@@ -155,17 +195,14 @@ function buildClientEmergencyOrStandardFallback(params: {
 }
 
 export function Step0TriageView({
-  initialArea = '',
-  initialOrigin = '',
   initialSymptoms = '',
   onProceedToStep1,
 }: Step0TriageViewProps) {
   const { userLocale } = useUserLanguage();
   const copy = getPhase1Copy(userLocale);
   const localePreset = getLocalePreset(userLocale);
+  const guideCopy = getGuideCoachCopy(userLocale);
 
-  const [area, setArea] = useState(initialArea);
-  const [originLocation, setOriginLocation] = useState(initialOrigin);
   const [symptomsText, setSymptomsText] = useState(initialSymptoms);
   const [selectedTags, setSelectedTags] = useState<SymptomCode[]>([]);
   const [imageDataUrl, setImageDataUrl] = useState<string | null>(null);
@@ -173,7 +210,6 @@ export function Step0TriageView({
   const [imageFileName, setImageFileName] = useState<string>('');
 
   const [isEvaluating, setIsEvaluating] = useState(false);
-  const [isSearchingPlaces, setIsSearchingPlaces] = useState(false);
   const [triageResult, setTriageResult] = useState<TriageEvaluationResult | null>(null);
   const [followUpAnswers, setFollowUpAnswers] = useState<[string, string]>(['', '']);
   const [qaSubmitted, setQaSubmitted] = useState(false);
@@ -181,26 +217,25 @@ export function Step0TriageView({
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const toggleQuickTag = (code: SymptomCode) => {
+    triggerHaptic('tap');
     setSelectedTags((prev) =>
       prev.includes(code) ? prev.filter((item) => item !== code) : [...prev, code],
     );
   };
 
   const handleFillStandardExample = () => {
+    triggerHaptic('tap');
     const ex = CARE_EXAMPLES_5[userLocale];
     setSymptomsText(ex.symptoms);
-    setArea(ex.area);
-    setOriginLocation(ex.origin);
     setSelectedTags(['fever_mild', 'sore_throat', 'rash']);
     setTriageResult(null);
     setQaSubmitted(false);
   };
 
   const handleFillEmergencyExample = () => {
+    triggerHaptic('tap');
     const ex = CARE_EXAMPLES_5[userLocale];
     setSymptomsText(ex.emergencySymptoms);
-    setArea(ex.area);
-    setOriginLocation(ex.origin);
     setSelectedTags(['chest_pain', 'dyspnea']);
     setTriageResult(null);
     setQaSubmitted(false);
@@ -253,19 +288,29 @@ export function Step0TriageView({
         typeof data.urgency_level === 'string' &&
         Array.isArray(data.grounded_protocols)
       ) {
-        setTriageResult(data as TriageEvaluationResult);
+        const resolved = data as TriageEvaluationResult;
+        if (resolved.is_red_flag || resolved.urgency_level === 'EMERGENCY') {
+          triggerHaptic('alert');
+        } else {
+          triggerHaptic('confirm');
+        }
+        setTriageResult(resolved);
       } else {
         throw new Error('invalid_triage_payload');
       }
     } catch {
-      setTriageResult(
-        buildClientEmergencyOrStandardFallback({
-          symptomsText,
-          selectedTags,
-          hasImage: Boolean(imageDataUrl),
-          userLocale,
-        }),
-      );
+      const fb = buildClientEmergencyOrStandardFallback({
+        symptomsText,
+        selectedTags,
+        hasImage: Boolean(imageDataUrl),
+        userLocale,
+      });
+      if (fb.is_red_flag || fb.urgency_level === 'EMERGENCY') {
+        triggerHaptic('alert');
+      } else {
+        triggerHaptic('confirm');
+      }
+      setTriageResult(fb);
     } finally {
       setIsEvaluating(false);
     }
@@ -283,52 +328,14 @@ export function Step0TriageView({
     await runTriageEvaluation(qaItems);
   };
 
-  const handleProceedToSmartPlaces = async () => {
+  const handleProceedToStep1Conditions = () => {
     if (!triageResult || triageResult.is_red_flag || triageResult.urgency_level === 'EMERGENCY') {
       return;
     }
-    setIsSearchingPlaces(true);
-    const effectiveArea = area.trim() || CARE_EXAMPLES_5[userLocale].area;
-    let places: ClinicCandidate[] = [SANDBOX_CLINIC];
-    let placesSource: 'google_places' | 'mock_fallback' = 'mock_fallback';
-    let resolvedSlotLabel = buildSlotLabelForTimeFilter(userLocale, 'earliest');
-
-    try {
-      const res = await fetch('/api/places', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          department: triageResult.recommended_department_ja,
-          departmentChoice: triageResult.department_choice,
-          area: effectiveArea,
-          userLocale,
-          timeFilter: 'earliest',
-        }),
-      });
-      if (res.ok) {
-        const payload = (await res.json()) as Partial<SmartPlacesResponse>;
-        if (Array.isArray(payload.places) && payload.places.length > 0) {
-          places = payload.places;
-          placesSource = payload.source === 'google_places' ? 'google_places' : 'mock_fallback';
-          if (payload.resolvedSlotLabel) {
-            resolvedSlotLabel = payload.resolvedSlotLabel;
-          }
-        }
-      }
-    } catch {
-      // Keep SANDBOX_CLINIC fallback
-    } finally {
-      setIsSearchingPlaces(false);
-    }
-
+    triggerHaptic('step');
     onProceedToStep1({
       triage: triageResult,
-      places,
-      placesSource,
-      resolvedSlotLabel,
       symptomsText: symptomsText.trim() || triageResult.objective_symptom_memo_user,
-      area: effectiveArea,
-      originLocation: originLocation.trim(),
     });
   };
 
@@ -341,10 +348,7 @@ export function Step0TriageView({
   return (
     <div className="h-full overflow-y-auto" data-testid="wizard-step-0">
       <div className="mx-auto flex w-full max-w-md flex-col gap-4 px-4 py-5">
-        {/* 5言語セレクター */}
-        <LanguageSelector compact />
-
-        {/* Step 0 見出し */}
+        {/* Step 0 見出し（症状トリアージ専用） */}
         <div className="space-y-1.5">
           <span className="inline-flex items-center gap-1.5 rounded-full bg-voice-soft px-3 py-1 text-[11px] font-bold text-voice-strong">
             <ShieldCheck className="size-3.5 shrink-0" aria-hidden />
@@ -355,6 +359,16 @@ export function Step0TriageView({
           <h1 className="text-[20px] font-bold leading-snug text-ink">{copy.step0Heading}</h1>
           <p className="text-[13px] leading-relaxed text-ink-2">{copy.step0Subheading}</p>
         </div>
+
+        {/* ステージ 1（未入力時）：症状入力・サンプル入力へ誘導 */}
+        {!hasAnyInput && (
+          <div>
+            <FloatingGuideBadge
+              text={guideCopy.step0EnterSymptoms}
+              testId="step0-floating-guide"
+            />
+          </div>
+        )}
 
         {/* ワンタップ検証ボタン（通常外来例 / 緊急レッドフラッグ例） */}
         <div className="flex flex-wrap gap-2">
@@ -382,51 +396,13 @@ export function Step0TriageView({
           </button>
         </div>
 
-        {/* 1. エリア・出発地入力 */}
-        <section className="space-y-2.5 rounded-xl border border-line bg-surface p-4">
-          <div className="space-y-1">
-            <label
-              htmlFor="step0-area-input"
-              className="flex items-center gap-1.5 text-[14px] font-bold text-ink"
-            >
-              <MapPin className="size-4 shrink-0 text-voice-strong" aria-hidden />
-              <span>{copy.step0AreaLabel}</span>
-            </label>
-            <input
-              id="step0-area-input"
-              data-testid="step0-area-input"
-              type="text"
-              value={area}
-              maxLength={100}
-              onChange={(e) => setArea(e.target.value)}
-              placeholder={copy.step0AreaPlaceholder}
-              className="min-h-10 w-full rounded-lg border border-line-strong bg-canvas px-3 text-[14px] text-ink placeholder:text-ink-2/70 focus:border-voice"
-            />
-          </div>
-
-          <div className="space-y-1">
-            <label
-              htmlFor="step0-origin-input"
-              className="flex items-center gap-1.5 text-[12px] font-bold text-ink-2"
-            >
-              <Navigation className="size-3.5 shrink-0 text-voice-strong" aria-hidden />
-              <span>{copy.step0OriginLabel}</span>
-            </label>
-            <input
-              id="step0-origin-input"
-              data-testid="step0-origin-input"
-              type="text"
-              value={originLocation}
-              maxLength={100}
-              onChange={(e) => setOriginLocation(e.target.value)}
-              placeholder={copy.step0OriginPlaceholder}
-              className="min-h-10 w-full rounded-lg border border-line-strong bg-canvas px-3 text-[13px] text-ink placeholder:text-ink-2/70 focus:border-voice"
-            />
-          </div>
-        </section>
-
-        {/* 2. 症状テキスト入力 ＆ クイック症状タグ */}
-        <section className="space-y-3 rounded-xl border border-line bg-surface p-4">
+        {/* 1. 症状テキスト入力 ＆ クイック症状タグ */}
+        <section
+          className={cx(
+            'space-y-3 rounded-xl border border-line bg-surface p-4',
+            spotlightCardClass(!triageResult ? 'active' : 'muted'),
+          )}
+        >
           <div className="space-y-1.5">
             <label
               htmlFor="step0-symptoms-input"
@@ -477,8 +453,13 @@ export function Step0TriageView({
           </div>
         </section>
 
-        {/* 3. マルチモーダル画像1枚アップロード（発疹・患部・お薬手帳・市販薬パッケージ） */}
-        <section className="space-y-2.5 rounded-xl border border-line bg-surface p-4">
+        {/* 2. マルチモーダル画像1枚アップロード（発疹・患部・お薬手帳・市販薬パッケージ） */}
+        <section
+          className={cx(
+            'space-y-2.5 rounded-xl border border-line bg-surface p-4',
+            spotlightCardClass(triageResult ? 'muted' : 'default'),
+          )}
+        >
           <div className="space-y-1">
             <p className="flex items-center gap-1.5 text-[14px] font-bold text-ink">
               <Camera className="size-4 shrink-0 text-voice-strong" aria-hidden />
@@ -534,36 +515,47 @@ export function Step0TriageView({
           )}
         </section>
 
-        {/* トリアージ判定実行ボタン */}
-        <button
-          type="button"
-          data-testid="step0-run-triage-button"
-          disabled={!hasAnyInput || isEvaluating}
-          onClick={() => {
-            setQaSubmitted(false);
-            void runTriageEvaluation([]);
-          }}
-          className={buttonClass(
-            'primary',
-            'lg',
-            cx(
-              'w-full',
-              actionCueClass(hasAnyInput && !triageResult && !isEvaluating),
-            ),
+        {/* ステージ 2（入力後・判定前）：公的プロトコル照合ボタン直上に浮動矢印＋優しいグロウ */}
+        <div className="space-y-2">
+          {hasAnyInput && !triageResult && !isEvaluating && (
+            <div>
+              <FloatingGuideBadge
+                text={guideCopy.step0RunTriage}
+                testId="step0-floating-guide"
+              />
+            </div>
           )}
-        >
-          {isEvaluating ? (
-            <>
-              <LoaderCircle className="size-5 shrink-0 animate-spin" aria-hidden />
-              <span>{copy.step0RunningBtn}</span>
-            </>
-          ) : (
-            <>
-              <Sparkles className="size-5 shrink-0" aria-hidden />
-              <span>{copy.step0RunTriageBtn}</span>
-            </>
-          )}
-        </button>
+
+          <button
+            type="button"
+            data-testid="step0-run-triage-button"
+            disabled={!hasAnyInput || isEvaluating}
+            onClick={() => {
+              setQaSubmitted(false);
+              void runTriageEvaluation([]);
+            }}
+            className={buttonClass(
+              'primary',
+              'lg',
+              cx(
+                'w-full',
+                actionCueClass(hasAnyInput && !triageResult && !isEvaluating),
+              ),
+            )}
+          >
+            {isEvaluating ? (
+              <>
+                <LoaderCircle className="size-5 shrink-0 animate-spin" aria-hidden />
+                <span>{copy.step0RunningBtn}</span>
+              </>
+            ) : (
+              <>
+                <Sparkles className="size-5 shrink-0" aria-hidden />
+                <span>{copy.step0RunTriageBtn}</span>
+              </>
+            )}
+          </button>
+        </div>
 
         {/* ==================== 分岐 A（緊急・レッドフラッグ検出時）：予約ブロック ＆ 119 / #7119 緊急アラート ==================== */}
         {triageResult && isEmergency && (
@@ -674,7 +666,7 @@ export function Step0TriageView({
           </section>
         )}
 
-        {/* ==================== 分岐 B（通常受診・準緊急）：公的プロトコル根拠バッジ ＆ Step 1 引き継ぎ ==================== */}
+        {/* ==================== 分岐 B（通常受診・準緊急）：公的プロトコル根拠バッジ ＆ Step 1 受診条件画面へ引き継ぎ ==================== */}
         {triageResult && !isEmergency && (
           <section
             data-testid="triage-standard-result"
@@ -782,31 +774,30 @@ export function Step0TriageView({
               </div>
             )}
 
-            {/* Step 1 スマート病院検索へ自動引き継ぎ */}
-            <button
-              type="button"
-              data-testid="triage-proceed-step1-button"
-              disabled={isSearchingPlaces}
-              onClick={() => void handleProceedToSmartPlaces()}
-              className={buttonClass(
-                'primary',
-                'lg',
-                cx('w-full ring-4 ring-teal-300/60', actionCueClass(!isSearchingPlaces)),
-              )}
-            >
-              {isSearchingPlaces ? (
-                <>
-                  <LoaderCircle className="size-5 shrink-0 animate-spin" aria-hidden />
-                  <span>Loading Smart Places...</span>
-                </>
-              ) : (
-                <>
-                  <CheckCircle2 className="size-5 shrink-0" aria-hidden />
-                  <span>{copy.proceedToSmartPlacesBtn}</span>
-                  <ArrowRight className="size-4 shrink-0" aria-hidden />
-                </>
-              )}
-            </button>
+            {/* ステージ 3（判定完了時）：「次へ：希望エリア・日時を選んで病院を探す →」ボタン直上に浮動矢印＋優しいグロウ */}
+            <div className="space-y-2">
+              <div>
+                <FloatingGuideBadge
+                  text={guideCopy.step0ProceedSearch}
+                  testId="step0-floating-guide"
+                />
+              </div>
+
+              <button
+                type="button"
+                data-testid="triage-proceed-step1-button"
+                onClick={handleProceedToStep1Conditions}
+                className={buttonClass(
+                  'primary',
+                  'lg',
+                  cx('w-full ring-4 ring-teal-300/60', actionCueClass(true)),
+                )}
+              >
+                <CheckCircle2 className="size-5 shrink-0" aria-hidden />
+                <span>{copy.proceedToSmartPlacesBtn}</span>
+                <ArrowRight className="size-4 shrink-0" aria-hidden />
+              </button>
+            </div>
           </section>
         )}
 

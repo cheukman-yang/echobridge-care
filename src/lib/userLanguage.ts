@@ -1,12 +1,13 @@
 /**
- * 患者（ユーザー）の使用言語設定（5言語プリセット対応 ＋ 既存 'ja' | 'en' 後方互換）。
+ * 患者（ユーザー）の使用言語設定（6言語プリセット対応 ＋ 既存 'ja' | 'en' 後方互換）。
  *
- * 厳密ロケールコード（5言語）：
+ * 厳密ロケールコード（6言語）：
  * 1. 'ja-JP'（日本語）
  * 2. 'en-US'（English）
  * 3. 'cmn-Hans-CN'（简体中文・普通话）— 大陸簡体字・普通話のSTT/TTS・医療語彙
  * 4. 'yue-Hant-HK'（繁體中文・廣東話）— 香港繁体字・広東語のSTT/TTS・医療語彙
  * 5. 'ko-KR'（한국어）
+ * 6. 'fr-FR'（Français）
  */
 export const SUPPORTED_LOCALES = [
   'ja-JP',
@@ -14,6 +15,7 @@ export const SUPPORTED_LOCALES = [
   'cmn-Hans-CN',
   'yue-Hant-HK',
   'ko-KR',
+  'fr-FR',
 ] as const;
 
 export type SupportedLocale = (typeof SUPPORTED_LOCALES)[number];
@@ -48,7 +50,7 @@ export function legacyLanguageToLocale(language: UserLanguage): SupportedLocale 
   return language === 'en' ? 'en-US' : 'ja-JP';
 }
 
-/** 任意の文字列（'ja', 'en', 'zh-CN', 'yue-Hant-HK' 等）を厳密な5言語ロケールへ正規化する。 */
+/** 任意の文字列（'ja', 'en', 'zh-CN', 'yue-Hant-HK', 'fr' 等）を厳密な6言語ロケールへ正規化する。 */
 export function normalizeToSupportedLocale(value: unknown): SupportedLocale {
   if (isSupportedLocale(value)) return value;
   if (value === 'ja') return 'ja-JP';
@@ -62,6 +64,7 @@ export function normalizeToSupportedLocale(value: unknown): SupportedLocale {
       return 'cmn-Hans-CN';
     }
     if (lower.startsWith('ko')) return 'ko-KR';
+    if (lower.startsWith('fr')) return 'fr-FR';
     if (lower.startsWith('en')) return 'en-US';
     if (lower.startsWith('ja')) return 'ja-JP';
   }

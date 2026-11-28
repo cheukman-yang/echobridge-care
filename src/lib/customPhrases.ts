@@ -1,4 +1,5 @@
 import { MAX_PATIENT_TEXT_LENGTH } from './callProtocol';
+import type { SupportedLocale } from './userLanguage';
 
 /**
  * 本人が登録した、よく使う文（自己紹介、体の状態の説明など）。
@@ -70,12 +71,23 @@ export const DEFAULT_CARE_CUSTOM_PHRASE_TEXT: Record<'ja' | 'en', string> = {
   en: 'I use AI voice and text support to communicate. Please speak slowly and clearly.',
 };
 
-const DEFAULT_CARE_PRESET_JA: CustomPhrase[] = [
-  { id: DEFAULT_CARE_CUSTOM_PHRASE_ID, text: DEFAULT_CARE_CUSTOM_PHRASE_TEXT.ja },
-];
-const DEFAULT_CARE_PRESET_EN: CustomPhrase[] = [
-  { id: DEFAULT_CARE_CUSTOM_PHRASE_ID, text: DEFAULT_CARE_CUSTOM_PHRASE_TEXT.en },
-];
+export const DEFAULT_CARE_CUSTOM_PHRASE_BY_LOCALE: Record<SupportedLocale, string> = {
+  'ja-JP': DEFAULT_CARE_CUSTOM_PHRASE_TEXT.ja,
+  'en-US': DEFAULT_CARE_CUSTOM_PHRASE_TEXT.en,
+  'cmn-Hans-CN': '我正在使用AI语音与文字翻译辅助沟通，劳驾请您讲慢一点、清晰一点。',
+  'yue-Hant-HK': '我用緊AI語音同文字翻譯輔助溝通，唔該請你講慢少少、清楚少少。',
+  'ko-KR': 'AI 음성과 화면 번역 지원으로 소통하고 있습니다. 천천히 또렷하게 말씀해 주시면 감사하겠습니다.',
+  'fr-FR': 'J’utilise une assistance vocale et écrite IA pour communiquer. Merci de parler lentement et clairement.',
+};
+
+const DEFAULT_CARE_PRESETS_BY_LOCALE: Record<SupportedLocale, CustomPhrase[]> = {
+  'ja-JP': [{ id: DEFAULT_CARE_CUSTOM_PHRASE_ID, text: DEFAULT_CARE_CUSTOM_PHRASE_BY_LOCALE['ja-JP'] }],
+  'en-US': [{ id: DEFAULT_CARE_CUSTOM_PHRASE_ID, text: DEFAULT_CARE_CUSTOM_PHRASE_BY_LOCALE['en-US'] }],
+  'cmn-Hans-CN': [{ id: DEFAULT_CARE_CUSTOM_PHRASE_ID, text: DEFAULT_CARE_CUSTOM_PHRASE_BY_LOCALE['cmn-Hans-CN'] }],
+  'yue-Hant-HK': [{ id: DEFAULT_CARE_CUSTOM_PHRASE_ID, text: DEFAULT_CARE_CUSTOM_PHRASE_BY_LOCALE['yue-Hant-HK'] }],
+  'ko-KR': [{ id: DEFAULT_CARE_CUSTOM_PHRASE_ID, text: DEFAULT_CARE_CUSTOM_PHRASE_BY_LOCALE['ko-KR'] }],
+  'fr-FR': [{ id: DEFAULT_CARE_CUSTOM_PHRASE_ID, text: DEFAULT_CARE_CUSTOM_PHRASE_BY_LOCALE['fr-FR'] }],
+};
 
 const EMPTY: CustomPhrase[] = [];
 const listeners = new Set<() => void>();
@@ -115,11 +127,19 @@ export function getCustomPhrasesSnapshot(): CustomPhrase[] {
  * localStorage が null（初回アクセス時）の場合はアプリ言語に応じたデフォルト1件を自動プリセットし、
  * ユーザーが削除・編集・全削除した場合はその保存内容（0件を含む）をそのまま尊重する。
  */
-export function getCareCustomPhrasesSnapshot(userLanguage: 'ja' | 'en'): CustomPhrase[] {
+export function getCareCustomPhrasesSnapshot(
+  userLanguage: 'ja' | 'en',
+  userLocale?: SupportedLocale,
+): CustomPhrase[] {
   if (!isCustomPhrasesUninitialized()) {
     return getCustomPhrasesSnapshot();
   }
-  return userLanguage === 'en' ? DEFAULT_CARE_PRESET_EN : DEFAULT_CARE_PRESET_JA;
+  if (userLocale && DEFAULT_CARE_PRESETS_BY_LOCALE[userLocale]) {
+    return DEFAULT_CARE_PRESETS_BY_LOCALE[userLocale];
+  }
+  return userLanguage === 'en'
+    ? DEFAULT_CARE_PRESETS_BY_LOCALE['en-US']
+    : DEFAULT_CARE_PRESETS_BY_LOCALE['ja-JP'];
 }
 
 /** サーバーでの描画と、読み込み直後の描画は空にする。保存した文は描画の後に出る。 */
@@ -195,7 +215,10 @@ export function subscribeCustomPhraseDraftReset(listener: () => void): () => voi
  * 登録文入力欄に未追加のテキストが残っている場合、自動的に確定してリスト（localStorage）へ反映する。
  * 追加・更新が行われた場合は true を返す。
  */
-export function commitPendingCustomPhrase(userLanguage?: 'ja' | 'en'): boolean {
+export function commitPendingCustomPhrase(
+  userLanguage?: 'ja' | 'en',
+  userLocale?: SupportedLocale,
+): boolean {
   const normalized = normalizePhraseText(pendingDraftText);
   if (!normalized) {
     pendingDraftText = '';
@@ -204,7 +227,7 @@ export function commitPendingCustomPhrase(userLanguage?: 'ja' | 'en'): boolean {
   }
 
   const current = userLanguage
-    ? getCareCustomPhrasesSnapshot(userLanguage)
+    ? getCareCustomPhrasesSnapshot(userLanguage, userLocale)
     : getCustomPhrasesSnapshot();
   const problem = validatePhrase(normalized, current, pendingEditingId);
   const editingId = pendingEditingId;

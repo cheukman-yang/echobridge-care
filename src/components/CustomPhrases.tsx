@@ -20,7 +20,8 @@ import {
   validatePhrase,
 } from '@/lib/customPhrases';
 import type { CustomPhrase } from '@/lib/customPhrases';
-import { CARE_EXAMPLES, getCustomPhraseErrorLabel } from '@/lib/i18n';
+import { getCustomPhraseErrorLabel } from '@/lib/i18n';
+import { getSharedUiCopy } from '@/lib/multilingual6Copy';
 import { Notice, SectionHeading, actionCueClass, buttonClass, cx } from './ui';
 
 /** この端末に登録した文。読み込み直後の描画は空で、保存した文はその後に出る。 */
@@ -33,10 +34,10 @@ export function useCustomPhrases(): CustomPhrase[] {
  * ユーザーが削除・編集・全削除した後は保存値（空配列を含む）をそのまま返す。
  */
 export function useCareCustomPhrases(): CustomPhrase[] {
-  const { userLanguage } = useUserLanguage();
+  const { userLanguage, userLocale } = useUserLanguage();
   return useSyncExternalStore(
     subscribeCustomPhrases,
-    () => getCareCustomPhrasesSnapshot(userLanguage),
+    () => getCareCustomPhrasesSnapshot(userLanguage, userLocale),
     getServerCustomPhrasesSnapshot,
   );
 }
@@ -54,13 +55,13 @@ function PhraseEditor({
   prominentConfirm?: boolean;
   onDone?: () => void;
 }) {
-  const { userLanguage } = useUserLanguage();
-  const isEn = userLanguage === 'en';
+  const { userLanguage, userLocale } = useUserLanguage();
+  const sharedCopy = getSharedUiCopy(userLocale);
   const [draft, setDraft] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saveFailed, setSaveFailed] = useState(false);
-  const examples = CARE_EXAMPLES[userLanguage].quickPhraseExamples;
+  const examples = sharedCopy.phrasesExamples;
 
   // 通話開始／診察開始時に未確定テキストが残っていた場合の自動確定用ドラフト同期
   useEffect(() => {
@@ -104,7 +105,7 @@ function PhraseEditor({
     event.preventDefault();
     const problem = validatePhrase(draft, phrases, editingId);
     if (problem) {
-      setError(getCustomPhraseErrorLabel(problem, userLanguage));
+      setError(getCustomPhraseErrorLabel(problem, userLanguage, userLocale));
       return;
     }
     const text = normalizePhraseText(draft);
@@ -122,10 +123,7 @@ function PhraseEditor({
   };
 
   const removeAll = () => {
-    const confirmMsg = isEn
-      ? 'Delete all saved quick phrases from this browser?\nThis cannot be undone.'
-      : '登録した文をすべて削除しますか？\nこの端末から消え、元に戻せません。';
-    if (!window.confirm(confirmMsg)) return;
+    if (!window.confirm(sharedCopy.phrasesDeleteAllConfirm)) return;
     if (prominentConfirm) {
       // デフォルトプリセットが復活しないよう空配列 '[]' を保存してユーザーの全削除操作を尊重する
       persist([]);
@@ -141,23 +139,16 @@ function PhraseEditor({
   return (
     <div className="space-y-4">
       <Notice tone="neutral" testId="custom-phrases-privacy">
-        {isEn
-          ? 'Saved phrases are stored strictly in this browser (localStorage) and are never sent to external servers or AI unless you tap "Send Phrase" during a call. Please do not register real personal data in this demo.'
-          : '登録した文はこの端末のブラウザにだけ保存され、サーバーにもAIにも送られません。相手に届くのは、通話中にあなたが「この文を送る」を押したときだけで、文は変更されません。共有の端末では、使い終わったら「すべて削除」を押してください。デモ版では、実在の氏名・連絡先・病名などは登録しないでください。'}
+        {sharedCopy.phrasesPrivacyNotice}
       </Notice>
       {saveFailed && (
         <Notice tone="caution" role="alert">
-          {isEn
-            ? 'Could not persist to browser storage (e.g., private browsing). Phrases will clear when you close this tab.'
-            : 'この端末に保存できませんでした（プライベートモードなど）。この画面を閉じると消えます。'}
+          {sharedCopy.phrasesSaveFailedNotice}
         </Notice>
       )}
 
       {phrases.length > 0 && (
-        <ul
-          className="space-y-2"
-          aria-label={isEn ? 'Saved phrases list' : '登録した文の一覧'}
-        >
+        <ul className="space-y-2" aria-label={sharedCopy.phrasesListAria}>
           {phrases.map((phrase) => (
             <li
               key={phrase.id}
@@ -175,20 +166,20 @@ function PhraseEditor({
                     setDraft(phrase.text);
                     setError(null);
                   }}
-                  aria-label={isEn ? `Edit: ${phrase.text}` : `直す: ${phrase.text}`}
+                  aria-label={sharedCopy.phrasesEditAria(phrase.text)}
                   className={buttonClass('quiet', 'md')}
                 >
                   <Pencil className="size-4" aria-hidden />
-                  {isEn ? 'Edit' : '直す'}
+                  {sharedCopy.phrasesEditBtn}
                 </button>
                 <button
                   type="button"
                   onClick={() => remove(phrase.id)}
-                  aria-label={isEn ? `Delete: ${phrase.text}` : `削除: ${phrase.text}`}
+                  aria-label={sharedCopy.phrasesDeleteAria(phrase.text)}
                   className={buttonClass('quiet', 'md')}
                 >
                   <Trash2 className="size-4" aria-hidden />
-                  {isEn ? 'Delete' : '削除'}
+                  {sharedCopy.phrasesDeleteBtn}
                 </button>
               </div>
             </li>
@@ -199,13 +190,7 @@ function PhraseEditor({
       <form onSubmit={submit} className="space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <label htmlFor="custom-phrase-input" className="block text-[15px] font-bold">
-            {editingId
-              ? isEn
-                ? 'Edit Quick Phrase'
-                : '登録した文を直す'
-              : isEn
-              ? 'Add a Quick Phrase'
-              : '新しい文を登録'}
+            {editingId ? sharedCopy.phrasesEditHeading : sharedCopy.phrasesAddHeading}
           </label>
           {prominentConfirm && !editingId && (
             <button
@@ -215,7 +200,7 @@ function PhraseEditor({
               className={buttonClass('accent', 'md', 'min-h-8 px-2.5 py-1 text-[12px] whitespace-nowrap')}
             >
               <Wand2 className="size-3.5 shrink-0" aria-hidden />
-              <span>{isEn ? 'Insert Example' : '例文を入れる'}</span>
+              <span>{sharedCopy.phrasesInsertExampleBtn}</span>
             </button>
           )}
         </div>
@@ -228,11 +213,7 @@ function PhraseEditor({
             setDraft(event.target.value);
             setError(null);
           }}
-          placeholder={
-            isEn
-              ? `e.g., ${examples[0]}`
-              : `例：${examples[0]}`
-          }
+          placeholder={sharedCopy.phrasesPlaceholderPrefix(examples[0])}
           className={TEXTAREA_CLASS}
         />
         {error && (
@@ -249,21 +230,12 @@ function PhraseEditor({
               className={buttonClass(
                 'primary',
                 'md',
-                cx(
-                  'w-full text-[14px]',
-                  actionCueClass(hasUncommittedDraft),
-                ),
+                cx('w-full text-[14px]', actionCueClass(hasUncommittedDraft)),
               )}
             >
               <CheckCircle2 className="size-4 shrink-0" aria-hidden />
               <span>
-                {editingId
-                  ? isEn
-                    ? '[✅ Confirm & Save Edited Phrase]'
-                    : '[✅ 直した文を確定して保存]'
-                  : isEn
-                  ? '[✅ Confirm & Save Phrase to List]'
-                  : '[✅ 登録文を確定してリストに追加]'}
+                {editingId ? sharedCopy.phrasesConfirmEditBtn : sharedCopy.phrasesConfirmAddBtn}
               </span>
             </button>
             {editingId && (
@@ -272,31 +244,23 @@ function PhraseEditor({
                 onClick={resetForm}
                 className={buttonClass('secondary', 'md', 'w-full whitespace-nowrap')}
               >
-                {isEn ? 'Cancel' : '直すのをやめる'}
+                {sharedCopy.phrasesCancelBtn}
               </button>
             )}
             {hasUncommittedDraft && (
               <p className="text-[12px] text-ink-2" data-testid="custom-phrase-autocommit-hint">
-                {isEn
-                  ? 'Note: If you start the call/consultation right away, this phrase will also be added automatically.'
-                  : '※ このまま「通話開始 / 診察開始」を押した場合も、自動的にリストへ確定・追加されます。'}
+                {sharedCopy.phrasesAutoCommitHint}
               </p>
             )}
           </div>
         ) : (
           <div className="flex flex-wrap gap-2">
             <button type="submit" className={buttonClass('primary', 'md', 'whitespace-nowrap')}>
-              {editingId
-                ? isEn
-                  ? 'Save Changes'
-                  : '直した文を保存'
-                : isEn
-                ? 'Save Phrase'
-                : '登録する'}
+              {editingId ? sharedCopy.phrasesSaveChangesBtn : sharedCopy.phrasesSaveBtn}
             </button>
             {editingId ? (
               <button type="button" onClick={resetForm} className={buttonClass('secondary', 'md', 'whitespace-nowrap')}>
-                {isEn ? 'Cancel' : '直すのをやめる'}
+                {sharedCopy.phrasesCancelBtn}
               </button>
             ) : (
               <button
@@ -306,7 +270,7 @@ function PhraseEditor({
                 className={buttonClass('accent', 'md', 'whitespace-nowrap')}
               >
                 <Wand2 className="size-4 shrink-0" aria-hidden />
-                <span>{isEn ? 'Insert Example' : '例文を入れる'}</span>
+                <span>{sharedCopy.phrasesInsertExampleBtn}</span>
               </button>
             )}
           </div>
@@ -315,20 +279,18 @@ function PhraseEditor({
 
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3">
         <p className="text-[13px] text-ink-2 tabular-nums">
-          {isEn
-            ? `${phrases.length} / ${MAX_CUSTOM_PHRASES} saved`
-            : `${phrases.length} / ${MAX_CUSTOM_PHRASES}件`}
+          {sharedCopy.phrasesFractionCount(phrases.length, MAX_CUSTOM_PHRASES)}
         </p>
         <div className="flex flex-wrap gap-2">
           {phrases.length > 0 && (
             <button type="button" onClick={removeAll} className={buttonClass('quiet', 'md', 'text-danger')}>
               <Trash2 className="size-4" aria-hidden />
-              {isEn ? 'Delete All' : 'すべて削除'}
+              {sharedCopy.phrasesDeleteAllBtn}
             </button>
           )}
           {onDone && (
             <button type="button" onClick={onDone} className={buttonClass('secondary', 'md')}>
-              {isEn ? 'Done' : '完了'}
+              {sharedCopy.phrasesDoneBtn}
             </button>
           )}
         </div>
@@ -358,8 +320,9 @@ export function CustomPhrasesSection({
   partnerLabel = '相手',
   onSend,
 }: CustomPhrasesSectionProps) {
-  const { userLanguage } = useUserLanguage();
+  const { userLanguage, userLocale } = useUserLanguage();
   const isEn = userLanguage === 'en';
+  const sharedCopy = getSharedUiCopy(userLocale);
   const rawPhrases = useCustomPhrases();
   const carePhrases = useCareCustomPhrases();
   const phrases = prominentConfirm ? carePhrases : rawPhrases;
@@ -369,16 +332,14 @@ export function CustomPhrasesSection({
     return (
       <details className="group rounded-xl border border-line bg-surface">
         <summary className="flex min-h-11 cursor-pointer items-center justify-between gap-2 px-5 py-3 text-[15px] font-bold">
-          <span>{isEn ? 'Saved Quick Phrases (Optional)' : 'よく使う文の登録（任意）'}</span>
+          <span>{sharedCopy.phrasesSetupTitle}</span>
           <span className="shrink-0 font-normal text-ink-2 tabular-nums">
-            {isEn ? `${phrases.length} saved` : `${phrases.length}件`}
+            {sharedCopy.phrasesSavedCount(phrases.length)}
           </span>
         </summary>
         <div className="border-t border-line px-5 py-4">
           <p className="mb-3 text-[14px] leading-relaxed text-ink-2">
-            {isEn
-              ? 'Register self-introductions or medical communication notes beforehand so you can send them in one tap during a call.'
-              : '自己紹介や体の状態の説明など、通話でよく使う文を登録しておくと、通話中にそのまま送れます。'}
+            {sharedCopy.phrasesSetupDesc}
           </p>
           <PhraseEditor phrases={phrases} prominentConfirm={prominentConfirm} />
         </div>
@@ -398,20 +359,18 @@ export function CustomPhrasesSection({
             : undefined
         }
       >
-        {isEn ? 'Saved Quick Phrases' : '登録した文'}
+        {sharedCopy.phrasesCallHeading}
       </SectionHeading>
       {editing ? (
         <PhraseEditor phrases={phrases} onDone={() => setEditing(false)} />
       ) : phrases.length === 0 ? (
         <div className="flex flex-wrap items-center justify-between gap-2">
           <p className="text-[14px] leading-relaxed text-ink-2">
-            {isEn
-              ? 'Save self-introductions or helpful phrases to send during calls.'
-              : '自己紹介など、よく使う文を登録しておくと、ここから送れます。'}
+            {sharedCopy.phrasesCallEmptyDesc}
           </p>
           <button type="button" onClick={() => setEditing(true)} className={buttonClass('secondary', 'md')}>
             <Pencil className="size-4" aria-hidden />
-            {isEn ? 'Add Phrase' : '登録する'}
+            {sharedCopy.phrasesSaveBtn}
           </button>
         </div>
       ) : (
@@ -427,18 +386,18 @@ export function CustomPhrasesSection({
                   type="button"
                   onClick={() => onSend?.(phrase.text)}
                   disabled={!canSend}
-                  aria-label={isEn ? `Send Phrase: ${phrase.text}` : `この文を送る: ${phrase.text}`}
+                  aria-label={`${sharedCopy.phrasesCallSendBtn}: ${phrase.text}`}
                   className={buttonClass('secondary', 'md')}
                 >
                   <Send className="size-4" aria-hidden />
-                  {isEn ? 'Send Phrase' : 'この文を送る'}
+                  {sharedCopy.phrasesCallSendBtn}
                 </button>
               </li>
             ))}
           </ul>
           <button type="button" onClick={() => setEditing(true)} className={buttonClass('quiet', 'md')}>
             <Pencil className="size-4" aria-hidden />
-            {isEn ? 'Edit Saved Phrases' : '登録した文を編集'}
+            {sharedCopy.phrasesCallEditBtn}
           </button>
         </>
       )}

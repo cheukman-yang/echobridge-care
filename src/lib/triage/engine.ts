@@ -234,6 +234,7 @@ function buildFallbackVisualObservations(
       'cmn-Hans-CN': '已附照片：用药记录手册／市售药包装客观记录（供就诊时医生核对成分）。',
       'yue-Hant-HK': '已附相片：藥物紀錄冊／成藥包裝客觀紀錄（供睇醫生時核對成份）。',
       'ko-KR': '사진 첨부됨: 약수첩 / 시판약 패키지 객관적 기록 (진료 시 의사 확인용).',
+      'fr-FR': 'Photo jointe : boîte de médicament / carnet médical enregistré pour vérification par le médecin (sans diagnostic).',
     };
     return { user: [userMap[locale]], ja: [jaNote] };
   }
@@ -245,6 +246,7 @@ function buildFallbackVisualObservations(
     'cmn-Hans-CN': '已附照片：患处／皮肤发红范围客观外观记录（仅供医生面诊参考）。',
     'yue-Hant-HK': '已附相片：患處／皮膚紅疹範圍客觀外觀紀錄（僅供醫生面診參考）。',
     'ko-KR': '사진 첨부됨: 환부·피부 발적 범위 객관적 외관 메모 (의사 대면 확인용).',
+    'fr-FR': 'Photo jointe : aspect objectif de la zone touchée / rougeur cutanée enregistré pour examen médical.',
   };
   return { user: [userSkinMap[locale]], ja: [jaSkin] };
 }
@@ -278,6 +280,10 @@ function buildFallbackFollowUpQuestions(
       '증상이 언제부터 시작되었고 현재 심해지고 있나요?',
       '수분 섭취가 가능하며 숨이 차는 증상은 없나요?',
     ],
+    'fr-FR': [
+      'Quand les symptômes ont-ils commencé et s’aggravent-ils actuellement ?',
+      'Pouvez-vous boire de l’eau normalement sans gêne respiratoire ?',
+    ],
   };
 
   if (codes.includes('rash')) {
@@ -302,6 +308,10 @@ function buildFallbackFollowUpQuestions(
         '발진이 생기기 전에 새로 복용한 약이나 음식이 있나요?',
         '입술·눈꺼풀 부종이나 호흡곤란은 없나요?',
       ],
+      'fr-FR': [
+        'Avez-vous pris un nouveau médicament ou aliment avant l’apparition de l’éruption ?',
+        'Y a-t-il un gonflement des lèvres/paupières ou une gêne respiratoire ?',
+      ],
     };
     return rashQ[locale];
   }
@@ -322,6 +332,8 @@ function getDisclaimers(locale: SupportedLocale): { ja: string; user: string } {
       '本功能並非醫療診斷或斷症工具，只係根據官方緊急度判定基準提供求診參考。',
     'ko-KR':
       '본 기능은 의료 진단이나 병명 특정을 수행하지 않으며, 공적 응급도 판정 기준에 기반한 수진 안내입니다.',
+    'fr-FR':
+      'Cette fonctionnalité ne constitue pas un diagnostic médical ; elle fournit une orientation fondée sur les critères publics officiels d’urgence.',
   };
   return { ja, user: userMap[locale] };
 }
@@ -361,6 +373,7 @@ function buildEmergencyParamedicCard(params: {
     'cmn-Hans-CN': '【急救提示卡】请协助拨打日本 119 呼叫救护车，并将此卡出示给急救队员。',
     'yue-Hant-HK': '【緊急求助卡】請幫手打日本 119 叫白車（救護車），並將呢張卡畀救護員睇。',
     'ko-KR': '【응급 제시 카드】일본 119 구급차를 불러주시고 구급대원에게 이 카드를 보여주세요.',
+    'fr-FR': '[Carte d’urgence] Veuillez appeler le 119 (ambulance au Japon) et montrer cette carte aux secours.',
   };
 
   const patientText =
@@ -557,9 +570,13 @@ export async function evaluateSymptomTriage(
 
   if (!objectiveMemoJa) {
     const labelSummaryJa = sortedProtocols.map((p) => p.label['ja-JP']).join('・');
-    objectiveMemoJa = rawSymptoms
-      ? `患者申告症状：${sanitizeNoDiagnosisText(rawSymptoms)}（該当項目：${labelSummaryJa}）`
-      : `患者選択タグによる受診相談：${labelSummaryJa}`;
+    const hasKana = /[\u3040-\u30ff]/.test(rawSymptoms);
+    objectiveMemoJa =
+      rawSymptoms && (locale === 'ja-JP' || hasKana)
+        ? `患者申告症状：${sanitizeNoDiagnosisText(rawSymptoms)}（該当項目：${labelSummaryJa}）`
+        : rawSymptoms
+        ? `患者申告症状：${labelSummaryJa}に関する受診相談`
+        : `患者選択タグによる受診相談：${labelSummaryJa}`;
   }
   if (!objectiveMemoUser) {
     const labelSummaryUser = sortedProtocols.map((p) => p.label[locale]).join(' / ');

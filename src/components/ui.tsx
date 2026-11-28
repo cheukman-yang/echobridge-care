@@ -11,9 +11,16 @@ type ButtonSize = 'md' | 'lg';
 
 export const ACTION_CUE_CLASS = 'animate-action-cue';
 
-/** 今まさに押すべき1箇所だけに閃光＋マイクロ振動クラスを付与する。 */
+/** 今まさに押すべきCTAボタンに穏やかなリング光彩クラスを付与する（激しい点滅なし）。 */
 export function actionCueClass(active: boolean): string {
   return active ? ACTION_CUE_CLASS : '';
+}
+
+/** 現在操作すべきステップカードに穏やかなスポットライト光彩枠を付与し、完了/待機カードは控えめにする。 */
+export function spotlightCardClass(state: 'active' | 'muted' | 'default'): string {
+  if (state === 'active') return 'eb-spotlight-active ring-2 ring-teal-400/25';
+  if (state === 'muted') return 'eb-spotlight-muted bg-surface/90';
+  return '';
 }
 
 const BUTTON_BASE =

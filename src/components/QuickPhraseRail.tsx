@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ReactNode, WheelEvent } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
+import { useUserLanguage } from '@/contexts/UserLanguageContext';
 import { cx } from './ui';
 
 interface QuickPhraseRailProps {
@@ -23,10 +24,44 @@ export function QuickPhraseRail({
   isEn,
   testIdPrefix,
 }: QuickPhraseRailProps) {
+  const { userLocale } = useUserLanguage();
   const railRef = useRef<HTMLDivElement>(null);
   const [canScrollLeft, setCanScrollLeft] = useState(false);
   const [canScrollRight, setCanScrollRight] = useState(itemCount > 2);
   const [scrollProgress, setScrollProgress] = useState(0);
+
+  const railLabels = {
+    'ja-JP': {
+      leftAria: '即答フレーズを左へスクロール',
+      rightAria: '右側の即答フレーズを見る',
+      rightTitle: 'スワイプまたはクリックで右のフレーズを表示',
+    },
+    'en-US': {
+      leftAria: 'Scroll quick phrases left',
+      rightAria: 'More quick phrases to the right',
+      rightTitle: 'Swipe or click to see more phrases',
+    },
+    'cmn-Hans-CN': {
+      leftAria: '向左滚动快捷短语',
+      rightAria: '查看右侧更多快捷短语',
+      rightTitle: '滑动或点击查看右侧短语',
+    },
+    'yue-Hant-HK': {
+      leftAria: '向左捲動快捷短句',
+      rightAria: '查看右邊更多快捷短句',
+      rightTitle: '掃過或撳掣查看右邊短句',
+    },
+    'ko-KR': {
+      leftAria: '빠른 답변 문구 왼쪽으로 스크롤',
+      rightAria: '오른쪽 빠른 답변 문구 더 보기',
+      rightTitle: '스와이프하거나 클릭하여 오른쪽 문구 보기',
+    },
+    'fr-FR': {
+      leftAria: 'Faire défiler les phrases vers la gauche',
+      rightAria: 'Voir plus de phrases rapides à droite',
+      rightTitle: 'Balayez ou cliquez pour voir plus de phrases',
+    },
+  }[isEn && userLocale === 'ja-JP' ? 'en-US' : userLocale];
 
   const updateScrollState = useCallback(() => {
     const el = railRef.current;
@@ -86,7 +121,7 @@ export function QuickPhraseRail({
           <button
             type="button"
             data-testid={`${testIdPrefix}-scroll-left`}
-            aria-label={isEn ? 'Scroll quick phrases left' : '即答フレーズを左へスクロール'}
+            aria-label={railLabels.leftAria}
             onClick={() => scrollByOffset(-160)}
             className="absolute left-0 z-10 flex size-6 items-center justify-center rounded-full border border-line-strong bg-surface/95 text-ink shadow-xs transition-colors hover:border-voice hover:text-voice-strong"
           >
@@ -118,8 +153,8 @@ export function QuickPhraseRail({
             <button
               type="button"
               data-testid={`${testIdPrefix}-scroll-right`}
-              aria-label={isEn ? 'More quick phrases to the right' : '右側の即答フレーズを見る'}
-              title={isEn ? 'Swipe or click to see more phrases' : 'スワイプまたはクリックで右のフレーズを表示'}
+              aria-label={railLabels.rightAria}
+              title={railLabels.rightTitle}
               onClick={() => scrollByOffset(160)}
               className="absolute right-0 z-10 flex size-6 items-center justify-center rounded-full border border-voice/60 bg-voice-soft text-voice-strong shadow-xs transition-colors hover:bg-voice hover:text-on-voice"
             >

@@ -27,41 +27,63 @@ import {
 } from '@/lib/userLanguage';
 
 describe('Phase 1 Backend: 5言語基盤・Firestoreハイブリッドグラウンディング・スマート病院検索', () => {
-  it('5言語プリセットを厳密なロケールコードで定義し、簡体字（普通話）と繁体字（広東語）のSTT/TTS・医療語彙を分離する', () => {
+  it('6言語プリセット（fr-FR含む）を厳密なロケールコードで定義し、簡体字（普通話）と繁体字（広東語）・フランス語のSTT/TTS・医療語彙を分離する', async () => {
     expect(SUPPORTED_LOCALES).toEqual([
       'ja-JP',
       'en-US',
       'cmn-Hans-CN',
       'yue-Hant-HK',
       'ko-KR',
+      'fr-FR',
     ]);
     expect(HOSPITAL_LOCALE).toBe('ja-JP');
 
     const mandarin = getLocalePreset('cmn-Hans-CN');
     const cantonese = getLocalePreset('yue-Hant-HK');
+    const french = getLocalePreset('fr-FR');
 
     // STT / Browser TTS / Cloud TTS タグが厳密に分離されていること
     expect(mandarin.sttBcp47).toBe('cmn-Hans-CN');
     expect(cantonese.sttBcp47).toBe('yue-Hant-HK');
+    expect(french.sttBcp47).toBe('fr-FR');
     expect(resolveBrowserTtsTag('cmn-Hans-CN')).toBe('zh-CN');
     expect(resolveBrowserTtsTag('yue-Hant-HK')).toBe('zh-HK');
+    expect(resolveBrowserTtsTag('fr-FR')).toBe('fr-FR');
     expect(mandarin.cloudTtsLanguageCode).toBe('cmn-CN');
     expect(cantonese.cloudTtsLanguageCode).toBe('yue-HK');
+    expect(french.cloudTtsLanguageCode).toBe('fr-FR');
 
-    // 医療・窓口表現（普通話 vs 広東語口語）が混同されていないこと
+    // 医療・窓口表現（普通話 vs 広東語口語 vs フランス語）が混同されていないこと
     const copyCn = getPhase1Copy('cmn-Hans-CN');
     const copyHk = getPhase1Copy('yue-Hant-HK');
+    const copyFr = getPhase1Copy('fr-FR');
     expect(copyCn.emergencyCall119Btn).toContain('救护车');
     expect(copyHk.emergencyCall119Btn).toContain('白車');
+    expect(copyFr.emergencyCall119Btn).toContain('119');
     expect(copyCn.quickReplyWritten.user).toContain('笔谈');
     expect(copyHk.quickReplyWritten.user).toContain('唔該');
+    expect(copyFr.quickReplyWritten.user).toContain('écrit');
 
-    // 既存2言語互換マッピングの検証
+    // 既存2言語互換＋fr正規化マッピングの検証
     expect(normalizeToSupportedLocale('zh-HK')).toBe('yue-Hant-HK');
     expect(normalizeToSupportedLocale('zh-CN')).toBe('cmn-Hans-CN');
     expect(normalizeToSupportedLocale('ko')).toBe('ko-KR');
+    expect(normalizeToSupportedLocale('fr')).toBe('fr-FR');
+    expect(normalizeToSupportedLocale('fr-CA')).toBe('fr-FR');
     expect(localeToLegacyLanguage('ja-JP')).toBe('ja');
     expect(localeToLegacyLanguage('yue-Hant-HK')).toBe('en');
+    expect(localeToLegacyLanguage('fr-FR')).toBe('en');
+
+    // フランス語でのトリアージ評価が公的プロトコルにグラウンディングされること
+    const frTriage = await evaluateSymptomTriage(
+      {
+        symptomsText: 'J’ai mal à la gorge et de la fièvre depuis hier soir',
+        userLocale: 'fr-FR',
+      },
+      { env: {} },
+    );
+    expect(frTriage.urgency_level).toBe('STANDARD');
+    expect(frTriage.recommended_department_user).toMatch(/ORL|Médecine interne/);
   });
 
   it('公的プロトコルマスタは18件定義され、Firestoreクエリ成功時は firestore、未設定・失敗時は local_master へ自動フォールバックする', async () => {

@@ -97,6 +97,19 @@ export const LOCALE_PRESETS: readonly LocalePresetMeta[] = [
     medicalNotes:
       '한국어 사용자용: 일본 병원 접수·진료에 맞춘 의료 통역, 음성 인식(ko-KR) 및 한·일 2개국어 접수 제시 카드를 지원합니다.',
   },
+  {
+    code: 'fr-FR',
+    flag: '🇫🇷',
+    selectorLabel: '🇫🇷 Français',
+    headerShortLabel: '🇫🇷 FR',
+    nativeName: 'Français',
+    japaneseName: 'フランス語 (Français)',
+    sttBcp47: 'fr-FR',
+    ttsBcp47: 'fr-FR',
+    cloudTtsLanguageCode: 'fr-FR',
+    medicalNotes:
+      'Pour les francophones au Japon : traduction médicale bidirectionnelle (français ⇄ japonais), reconnaissance vocale (fr-FR) et carte d’accueil bilingue.',
+  },
 ] as const;
 
 export const LOCALE_PRESET_MAP: Record<SupportedLocale, LocalePresetMeta> = {
@@ -105,6 +118,7 @@ export const LOCALE_PRESET_MAP: Record<SupportedLocale, LocalePresetMeta> = {
   'cmn-Hans-CN': LOCALE_PRESETS[2],
   'yue-Hant-HK': LOCALE_PRESETS[3],
   'ko-KR': LOCALE_PRESETS[4],
+  'fr-FR': LOCALE_PRESETS[5],
 };
 
 export function getLocalePreset(locale: SupportedLocale): LocalePresetMeta {
@@ -118,6 +132,7 @@ export const DEPARTMENT_LABELS_5: Record<DepartmentChoice, Localized5Map> = {
     'cmn-Hans-CN': '内科',
     'yue-Hant-HK': '內科',
     'ko-KR': '내과',
+    'fr-FR': 'Médecine interne',
   },
   ent: {
     'ja-JP': '耳鼻咽喉科',
@@ -125,6 +140,7 @@ export const DEPARTMENT_LABELS_5: Record<DepartmentChoice, Localized5Map> = {
     'cmn-Hans-CN': '耳鼻咽喉科',
     'yue-Hant-HK': '耳鼻喉科',
     'ko-KR': '이비인후과',
+    'fr-FR': 'ORL (Oto-rhino-laryngologie)',
   },
   dermatology: {
     'ja-JP': '皮膚科',
@@ -132,6 +148,7 @@ export const DEPARTMENT_LABELS_5: Record<DepartmentChoice, Localized5Map> = {
     'cmn-Hans-CN': '皮肤科',
     'yue-Hant-HK': '皮膚科',
     'ko-KR': '피부과',
+    'fr-FR': 'Dermatologie',
   },
   pediatrics: {
     'ja-JP': '小児科',
@@ -139,6 +156,7 @@ export const DEPARTMENT_LABELS_5: Record<DepartmentChoice, Localized5Map> = {
     'cmn-Hans-CN': '儿科',
     'yue-Hant-HK': '兒科',
     'ko-KR': '소아과',
+    'fr-FR': 'Pédiatrie',
   },
   ai_auto: {
     'ja-JP': 'AIにおまかせ',
@@ -146,6 +164,7 @@ export const DEPARTMENT_LABELS_5: Record<DepartmentChoice, Localized5Map> = {
     'cmn-Hans-CN': '由AI推荐科室',
     'yue-Hant-HK': '由AI推薦專科',
     'ko-KR': 'AI 추천 진료과',
+    'fr-FR': 'Recommandation IA',
   },
 };
 
@@ -243,7 +262,7 @@ export const PHASE1_COPY: Record<SupportedLocale, CarePhase1Copy> = {
     step5OpenBtn: '当日受診カードを開く',
     step5CloseBtn: '閉じる',
 
-    step0Heading: 'Step 0：初期設定 ＆ AIマルチモーダル症状トリアージ',
+    step0Heading: 'Step 0：AIマルチモーダル症状トリアージ',
     step0Subheading:
       '病名の診断は行わず、公的緊急度判定プロトコル（消防庁・#7119）に基づき受診の緊急度と推奨診療科を案内します。',
     step0AreaLabel: '希望エリア（駅名・地域名）',
@@ -278,7 +297,7 @@ export const PHASE1_COPY: Record<SupportedLocale, CarePhase1Copy> = {
     groundedBadgeLabel: 'Grounded in Official Triage Guidelines',
     recommendedDeptLabel: '確定した推奨診療科',
     visualFindingsLabel: '画像からの客観的所見メモ（非診断）',
-    proceedToSmartPlacesBtn: 'Step 1：推奨診療科でスマート病院検索へ進む →',
+    proceedToSmartPlacesBtn: '次へ：希望エリア・日時を選んで病院を探す →',
 
     smartPlacesHeading: 'Step 1：スマート病院検索・受診枠クイック選定',
     smartPlacesTimeFilterLabel: '受診希望タイミング（ワンタップ絞り込み）：',
@@ -333,7 +352,7 @@ export const PHASE1_COPY: Record<SupportedLocale, CarePhase1Copy> = {
     step5OpenBtn: 'Open Visit Card',
     step5CloseBtn: 'Collapse',
 
-    step0Heading: 'Step 0: Initial Setup & AI Multimodal Symptom Triage',
+    step0Heading: 'Step 0: AI Multimodal Symptom Triage',
     step0Subheading:
       'Does not diagnose diseases. Evaluates urgency and recommended clinical department strictly grounded in official FDMA / #7119 triage protocols.',
     step0AreaLabel: 'Preferred Area (Station / Ward)',
@@ -369,7 +388,7 @@ export const PHASE1_COPY: Record<SupportedLocale, CarePhase1Copy> = {
     groundedBadgeLabel: 'Grounded in Official Triage Guidelines',
     recommendedDeptLabel: 'Confirmed Recommended Department',
     visualFindingsLabel: 'Objective Visual Notes (Non-Diagnostic)',
-    proceedToSmartPlacesBtn: 'Step 1: Search Smart Clinics for This Department →',
+    proceedToSmartPlacesBtn: 'Next: Choose Preferred Area & Timing to Find Clinics →',
 
     smartPlacesHeading: 'Step 1: Smart Clinic Search & Quick Slot Filter',
     smartPlacesTimeFilterLabel: 'Preferred Visit Timing (1-Tap Filter):',
@@ -424,7 +443,7 @@ export const PHASE1_COPY: Record<SupportedLocale, CarePhase1Copy> = {
     step5OpenBtn: '打开当日就诊卡',
     step5CloseBtn: '收起',
 
-    step0Heading: 'Step 0：语言设置 ＆ AI多模态症状分诊（普通话）',
+    step0Heading: 'Step 0：AI多模态症状分诊（普通话）',
     step0Subheading:
       '本功能不进行疾病诊断，严格依据日本官方分诊标准（消防厅・#7119）评估就诊紧急度与推荐科室。',
     step0AreaLabel: '希望就诊区域（车站／地区）',
@@ -459,7 +478,7 @@ export const PHASE1_COPY: Record<SupportedLocale, CarePhase1Copy> = {
     groundedBadgeLabel: 'Grounded in Official Triage Guidelines',
     recommendedDeptLabel: '已确认推荐就诊科室',
     visualFindingsLabel: '图片客观观察记录（非诊断）',
-    proceedToSmartPlacesBtn: 'Step 1：按推荐科室搜索附近医院 →',
+    proceedToSmartPlacesBtn: '下一步：选择希望地区与就诊时间并搜索医院 →',
 
     smartPlacesHeading: 'Step 1：智能医院搜索 ＆ 就诊时间快捷筛选',
     smartPlacesTimeFilterLabel: '希望就诊时间（一键筛选）：',
@@ -514,7 +533,7 @@ export const PHASE1_COPY: Record<SupportedLocale, CarePhase1Copy> = {
     step5OpenBtn: '打開即日應診卡',
     step5CloseBtn: '收埋',
 
-    step0Heading: 'Step 0：語言設定 ＆ AI多模態症狀分流（廣東話）',
+    step0Heading: 'Step 0：AI多模態症狀分流（廣東話）',
     step0Subheading:
       '此功能唔會斷症或估病名，嚴格按照日本官方緊急度判定指引（消防廳・#7119）建議應診緊急度同專科。',
     step0AreaLabel: '想睇醫生嘅地區（車站／地區名）',
@@ -549,7 +568,7 @@ export const PHASE1_COPY: Record<SupportedLocale, CarePhase1Copy> = {
     groundedBadgeLabel: 'Grounded in Official Triage Guidelines',
     recommendedDeptLabel: '已確認建議求診專科',
     visualFindingsLabel: '相片客觀觀察紀錄（非診斷）',
-    proceedToSmartPlacesBtn: 'Step 1：用建議專科搜尋附近診所 →',
+    proceedToSmartPlacesBtn: '下一步：揀選希望地區同時間並搜尋診所 →',
 
     smartPlacesHeading: 'Step 1：智能診所搜尋 ＆ 應診時間快捷篩選',
     smartPlacesTimeFilterLabel: '想幾時睇醫生（一撳篩選）：',
@@ -604,7 +623,7 @@ export const PHASE1_COPY: Record<SupportedLocale, CarePhase1Copy> = {
     step5OpenBtn: '당일 접수 카드 열기',
     step5CloseBtn: '닫기',
 
-    step0Heading: 'Step 0: 초기 설정 ＆ AI 멀티모달 증상 트리아지',
+    step0Heading: 'Step 0: AI 멀티모달 증상 트리아지',
     step0Subheading:
       '질병 진단이나 병명 특정은 하지 않으며, 일본 공식 응급도 판정 프로토콜(소방청·#7119)에 근거해 진료과와 긴급도를 안내합니다.',
     step0AreaLabel: '희망 지역 (역 이름 / 지역명)',
@@ -639,7 +658,7 @@ export const PHASE1_COPY: Record<SupportedLocale, CarePhase1Copy> = {
     groundedBadgeLabel: 'Grounded in Official Triage Guidelines',
     recommendedDeptLabel: '확정된 권장 진료과',
     visualFindingsLabel: '이미지 객관적 소견 메모 (비진단)',
-    proceedToSmartPlacesBtn: 'Step 1: 권장 진료과로 스마트 병원 검색 →',
+    proceedToSmartPlacesBtn: '다음: 희망 지역 · 진료 시간을 선택해 병원 찾기 →',
 
     smartPlacesHeading: 'Step 1: 스마트 병원 검색 ＆ 진료 시간 빠른 선택',
     smartPlacesTimeFilterLabel: '희망 진료 시간대 (원탭 필터):',
@@ -681,6 +700,120 @@ export const PHASE1_COPY: Record<SupportedLocale, CarePhase1Copy> = {
     },
     embeddedMapTitle: '🗺️ 병원 주변 미니 지도 (Embedded Map)',
     enterExamRoomBtn: '🩺 진료실 입장 시 클릭 (180도 반전 대면 진료 /consult 열기)',
+  },
+
+  'fr-FR': {
+    step0CardBadge: 'Step 0–1 : Triage basé sur le protocole officiel japonais',
+    step0CardTitle: '🧭 Triage IA Multimodal & Recherche intelligente de cliniques',
+    step0CardDesc:
+      'Évaluez le degré d’urgence et la spécialité recommandée selon les critères officiels FDMA / #7119 (avec photo d’éruption ou de médicament), puis trouvez une clinique.',
+    step5DockBadge: 'Step 5 : Mode Visite le jour même (Toujours prêt)',
+    step5DockTitle: '🏥 Carte d’accueil bilingue · Liste des effets · Mini-carte',
+    step5DockSubtitle: 'Carte bilingue japonais (ja-JP) + français, réponses en 1 clic et carte intégrée',
+    step5OpenBtn: 'Ouvrir la carte d’accueil',
+    step5CloseBtn: 'Réduire',
+
+    step0Heading: 'Step 0 : Triage IA multimodal des symptômes',
+    step0Subheading:
+      'Aucun diagnostic médical n’est posé. L’urgence et la spécialité recommandée s’appuient strictement sur les protocoles officiels japonais (FDMA / #7119).',
+    step0AreaLabel: 'Quartier / Gare souhaités',
+    step0AreaPlaceholder: 'ex. Gare de Shinjuku, Gare de Tokyo, Shibuya',
+    step0OriginLabel: 'Point de départ pour l’itinéraire (Optionnel)',
+    step0OriginPlaceholder: 'ex. Gare de Shinjuku (vide = Position actuelle)',
+    step0SymptomsLabel: 'Symptômes & évolution',
+    step0SymptomsPlaceholder:
+      'ex. Fièvre à 38 °C et mal de gorge depuis hier soir. Prise d’un antipyrétique en vente libre.',
+    step0QuickTagsLabel: 'Étiquettes rapides de symptômes (appuyez pour ajouter) :',
+    step0ImageLabel: 'Joindre 1 photo (Optionnel : éruption, zone touchée, boîte de médicament)',
+    step0ImageHint:
+      'L’IA extrait uniquement l’aspect objectif ou le nom des substances actives — sans jamais poser de diagnostic.',
+    step0ImageUploadBtn: '📷 Choisir une photo',
+    step0ImageRemoveBtn: 'Supprimer la photo',
+    step0FillStandardBtn: 'Exemple de consultation courante',
+    step0FillEmergencyBtn: 'Tester l’alerte d’urgence (119)',
+    step0RunTriageBtn: 'Vérifier l’urgence et la spécialité (Protocole officiel)',
+    step0RunningBtn: 'Vérification des protocoles officiels...',
+    step0FollowUpHeading: 'Questions complémentaires (max. 2)',
+    step0FollowUpSubmitBtn: 'Mettre à jour l’évaluation',
+    step0Disclaimer:
+      'Avertissement : cette fonction ne constitue pas un diagnostic médical ; elle fournit une orientation basée sur les critères publics d’urgence au Japon (本機能は医療診断・病名の特定を行うものではなく、公的緊急度判定基準に基づく受診目安の案内です).',
+
+    emergencyBannerTitle: '🚨 Signe d’urgence vitale détecté — Appelez immédiatement les secours',
+    emergencyBannerSubtitle:
+      'Appelez immédiatement le 119 (ambulance au Japon) ou le #7119 (conseil médical d’urgence) et montrez la carte bilingue ci-dessous.',
+    emergencyCall119Btn: '📞 Appeler le 119 (Ambulance)',
+    emergencyCall7119Btn: '☎️ Appeler le #7119 (Orientation médicale)',
+    emergencyParamedicCardTitle: '🚑 Carte bilingue pour les secours (Japonais + Français)',
+    emergencyParamedicCardHint:
+      'Montrez directement cet écran aux ambulanciers ou aux personnes autour de vous.',
+    emergencyResetBtn: 'Retourner modifier les symptômes',
+
+    groundedBadgeLabel: 'Grounded in Official Triage Guidelines',
+    recommendedDeptLabel: 'Spécialité médicale recommandée',
+    visualFindingsLabel: 'Observations visuelles objectives (sans diagnostic)',
+    proceedToSmartPlacesBtn: 'Suivant : Choisir le quartier et l’horaire pour chercher une clinique →',
+
+    smartPlacesHeading: 'Step 1 : Recherche intelligente de cliniques & Créneaux rapides',
+    smartPlacesTimeFilterLabel: 'Créneau souhaité (filtre en 1 clic) :',
+    filterEarliest: '⚡ Au plus tôt (dès maintenant)',
+    filterToday: '📅 Aujourd’hui',
+    filterWeekday: '🗓️ Par jour',
+    weekdays: ['Lun', 'Mar', 'Mer', 'Jeu', 'Ven', 'Sam', 'Dim'],
+    phoneLabel: 'Téléphone',
+    hoursLabel: 'Horaires',
+    addressLabel: 'Adresse',
+
+    receptionCardTitle: '🪪 Carte de présentation à l’accueil (Grand format · Bilingue)',
+    receptionCardSubtitle:
+      'Montrez cet écran à l’accueil de la clinique (Haut : japonais ja-JP pour l’hôpital / Bas : français)',
+    hospitalLangBadge: '🏥 Pour l’accueil de la clinique (日本語 / ja-JP)',
+    patientLangBadge: '👤 Votre langue (Français / fr-FR)',
+    checklistTitle: '✅ Liste des documents et effets à apporter (cochez)',
+    checklistItems: [
+      {
+        id: 'insurance',
+        ja: 'マイナ保険証 または 健康保険資格確認書',
+        user: 'Carte d’assurance maladie japonaise / MyNumber (ou assurance voyage)',
+      },
+      {
+        id: 'id_card',
+        ja: '本人確認書類（在留カード・パスポート）',
+        user: 'Carte de résident (Zairyu Card) ou Passeport original',
+      },
+      {
+        id: 'med_book',
+        ja: 'お薬手帳・現在服用中の薬',
+        user: 'Carnet de médicaments (Okusuri Techō) ou boîtes de traitements actuels',
+      },
+      {
+        id: 'payment',
+        ja: '現金・クレジットカード',
+        user: 'Espèces en yens (certaines cliniques n’acceptent pas les cartes) & Carte bancaire',
+      },
+      {
+        id: 'referral',
+        ja: '診察券・紹介状（お持ちの方）',
+        user: 'Carte de patient / Lettre de recommandation médicale (si applicable)',
+      },
+    ],
+    quickCounterTitle: '💬 Réponses rapides au guichet (Affichage grand format + Voix JP)',
+    quickReplyYes: {
+      btn: '⭕ Oui',
+      ja: 'はい、そうです。',
+      user: 'Oui, c’est exact.',
+    },
+    quickReplyNo: {
+      btn: '❌ Non',
+      ja: 'いいえ、違います（ありません）。',
+      user: 'Non, ce n’est pas le cas / Je n’en ai pas.',
+    },
+    quickReplyWritten: {
+      btn: '✍️ Par écrit SVP',
+      ja: '日本語での会話が難しいため、筆談または画面の文字で案内をお願いします。',
+      user: 'Veuillez communiquer avec moi par écrit ou via l’écran de traduction.',
+    },
+    embeddedMapTitle: '🗺️ Mini-carte des environs de la clinique (Embedded Map)',
+    enterExamRoomBtn: '🩺 Entrée en salle d’examen : Ouvrir le mode face-à-face 180° (/consult)',
   },
 };
 
@@ -809,11 +942,96 @@ export const CARE_EXAMPLES_5: Record<
     area: '신주쿠역 주변',
     origin: '신주쿠역',
   },
+  'fr-FR': {
+    symptoms:
+      'J’ai 38 °C de fièvre, mal à la gorge et une légère rougeur sur le bras depuis hier soir.',
+    emergencySymptoms:
+      'Douleur thoracique intense et essoufflement sévère apparus il y a 10 minutes avec sueurs froides.',
+    area: 'Autour de la gare de Shinjuku',
+    origin: 'Gare de Shinjuku',
+  },
 };
 
-export function getDepartmentLabel(choice: DepartmentChoice, lang: UserLanguage): string {
+export function getDepartmentLabel(
+  choice: DepartmentChoice,
+  lang: UserLanguage,
+  locale?: SupportedLocale,
+): string {
+  if (locale && DEPARTMENT_LABELS_5[choice]?.[locale]) {
+    return DEPARTMENT_LABELS_5[choice][locale];
+  }
   const found = DEPARTMENT_OPTIONS.find((item) => item.id === choice) ?? DEPARTMENT_OPTIONS[4];
   return lang === 'en' ? found.labelEn : found.labelJa;
+}
+
+/**
+ * 既存の suggestedIntent 末尾に付与済みの希望日時文（「希望日時は…です。」「受診希望日時は…です」「Preferred times: …」等）を除去し、
+ * Step 3 発信前確認画面での文言二重連結バグを防止する。
+ */
+export function stripTrailingPreferredTimes(text: string): string {
+  let cleaned = text.trim();
+  if (!cleaned) return '';
+
+  const patterns: readonly RegExp[] = [
+    /[。．.]?\s*(?:受診)?希望日時は[、,\s]*[^。.]*[。．.]?\s*$/u,
+    /\s*Preferred times:\s*.*$/iu,
+    /[。.]?\s*(?:期望|希望)就诊时间[：:][^。.]*[。.]?\s*$/u,
+    /[。.]?\s*希望應診時間[：:][^。.]*[。.]?\s*$/u,
+    /[.]?\s*희망 진료 일시[：:][^.]+[.]?\s*$/u,
+    /[.]?\s*Créneaux souhaités\s*:.*$/iu,
+  ];
+
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const pattern of patterns) {
+      const next = cleaned.replace(pattern, '').trim();
+      if (next !== cleaned) {
+        cleaned = next;
+        changed = true;
+      }
+    }
+  }
+  return cleaned;
+}
+
+const EARLIEST_SLOT_PATTERN =
+  /^(?:⚡\s*)?(?:最短(?:（.*）|\(.*\)|で空いている日時)?|Earliest available(?:\s+slot(?:\s+from\s+now)?)?|最快可约时间.*|最早可约的时间|最快可約時間.*|最早有位嘅時間|최단 시간.*|가장 빠른 (?:가능 )?시간|Au plus tôt.*)$/iu;
+
+const TODAY_SLOT_PATTERN =
+  /^(?:📅\s*)?(?:今日中(?:（.*）|\(.*\))?|本日中(?:（.*）|\(.*\))?|Within Today.*|今天之内.*|今日之內.*|오늘 중.*|Aujourd[’']hui\s*\(consultation le jour même\))$/iu;
+
+function normalizeJapaneseSlotItem(slot: string): string {
+  const trimmed = slot.trim();
+  if (EARLIEST_SLOT_PATTERN.test(trimmed)) {
+    return '本日これから最短で受診可能な時間帯';
+  }
+  if (TODAY_SLOT_PATTERN.test(trimmed)) {
+    return '本日中';
+  }
+  return trimmed.replace(/\s*希望$/u, '').trim();
+}
+
+/**
+ * 選択された希望タイミング（最短／今日中／曜日指定／第1〜第3希望）を自然な日本語敬語文に整形する。
+ */
+export function formatJapanesePreferredTimesSentence(slots: readonly string[]): string {
+  const filled = slots.map((s) => s.trim()).filter(Boolean);
+  if (filled.length === 0) return '';
+
+  if (filled.length === 1) {
+    if (EARLIEST_SLOT_PATTERN.test(filled[0])) {
+      return '希望日時は、本日これから最短で受診可能な時間帯を希望します。';
+    }
+    if (TODAY_SLOT_PATTERN.test(filled[0])) {
+      return '希望日時は、本日中の受診を希望します。';
+    }
+  }
+
+  const slotLabelsJa = filled
+    .map((slot, idx) => `第${idx + 1}希望が${normalizeJapaneseSlotItem(slot)}`)
+    .join('、');
+  return `希望日時は、${slotLabelsJa}です。`;
 }
 
 export function buildWizardOpeningMessage(input: {
@@ -822,41 +1040,197 @@ export function buildWizardOpeningMessage(input: {
   preferredSlots: readonly string[];
   suggestedIntent?: string;
   lang: UserLanguage;
+  locale?: SupportedLocale;
 }): string {
   const filledSlots = input.preferredSlots.map((s) => s.trim()).filter(Boolean);
   const deptOption = DEPARTMENT_OPTIONS.find((d) => d.id === input.department);
+  const cleanedSuggested = input.suggestedIntent
+    ? stripTrailingPreferredTimes(input.suggestedIntent)
+    : '';
+  const cleanedSymptoms = stripTrailingPreferredTimes(input.symptoms);
 
-  if (input.lang === 'en') {
-    const base =
-      input.suggestedIntent?.trim() ||
-      (input.symptoms.trim()
+  const effectiveLocale: SupportedLocale =
+    input.locale ?? (input.lang === 'en' ? 'en-US' : 'ja-JP');
+
+  if (effectiveLocale === 'cmn-Hans-CN') {
+    const deptCn =
+      input.department !== 'ai_auto'
+        ? DEPARTMENT_LABELS_5[input.department]['cmn-Hans-CN']
+        : '综合门诊';
+    const baseCn = cleanedSymptoms
+      ? `我想预约初诊（${deptCn}）：${cleanedSymptoms.replace(/[。．.]+$/, '')}。`
+      : `我想预约${deptCn}初诊：${CARE_EXAMPLES_5['cmn-Hans-CN'].symptoms}`;
+    if (filledSlots.length === 0) return baseCn;
+    const slotSentenceCn =
+      filledSlots.length === 1 && EARLIEST_SLOT_PATTERN.test(filledSlots[0])
+        ? '期望就诊时间：希望预约今天起最早可看诊的时段。'
+        : filledSlots.length === 1 && TODAY_SLOT_PATTERN.test(filledSlots[0])
+        ? '期望就诊时间：希望今天之内就诊。'
+        : `期望就诊时间：${filledSlots.map((slot, idx) => `第${idx + 1}志愿为${slot}`).join('、')}。`;
+    return `${baseCn.replace(/[。．.]+$/, '')}。${slotSentenceCn}`;
+  }
+
+  if (effectiveLocale === 'yue-Hant-HK') {
+    const deptHk =
+      input.department !== 'ai_auto'
+        ? DEPARTMENT_LABELS_5[input.department]['yue-Hant-HK']
+        : '普通門診';
+    const baseHk = cleanedSymptoms
+      ? `我想預約初診（${deptHk}）：${cleanedSymptoms.replace(/[。．.]+$/, '')}。`
+      : `我想預約${deptHk}初診：${CARE_EXAMPLES_5['yue-Hant-HK'].symptoms}`;
+    if (filledSlots.length === 0) return baseHk;
+    const slotSentenceHk =
+      filledSlots.length === 1 && EARLIEST_SLOT_PATTERN.test(filledSlots[0])
+        ? '希望應診時間：希望預約由今日起最早有位嘅時段。'
+        : filledSlots.length === 1 && TODAY_SLOT_PATTERN.test(filledSlots[0])
+        ? '希望應診時間：希望今日之內睇醫生。'
+        : `希望應診時間：${filledSlots.map((slot, idx) => `第${idx + 1}選擇係${slot}`).join('、')}。`;
+    return `${baseHk.replace(/[。．.]+$/, '')}。${slotSentenceHk}`;
+  }
+
+  if (effectiveLocale === 'ko-KR') {
+    const deptKo =
+      input.department !== 'ai_auto'
+        ? DEPARTMENT_LABELS_5[input.department]['ko-KR']
+        : '일반 외래';
+    const baseKo = cleanedSymptoms
+      ? `초진 예약을 부탁드립니다 (${deptKo}): ${cleanedSymptoms.replace(/[.。]+$/, '')}.`
+      : `초진 예약을 부탁드립니다 (${deptKo}): ${CARE_EXAMPLES_5['ko-KR'].symptoms}`;
+    if (filledSlots.length === 0) return baseKo;
+    const slotSentenceKo =
+      filledSlots.length === 1 && EARLIEST_SLOT_PATTERN.test(filledSlots[0])
+        ? '희망 진료 일시: 오늘부터 가장 빠른 진료 가능 시간대를 희망합니다.'
+        : filledSlots.length === 1 && TODAY_SLOT_PATTERN.test(filledSlots[0])
+        ? '희망 진료 일시: 오늘 중 진료를 희망합니다.'
+        : `희망 진료 일시: ${filledSlots.map((slot, idx) => `${idx + 1}순위는 ${slot}`).join(', ')}입니다.`;
+    return `${baseKo.replace(/[.。]+$/, '')}. ${slotSentenceKo}`;
+  }
+
+  if (effectiveLocale === 'fr-FR') {
+    const deptFr =
+      input.department !== 'ai_auto'
+        ? DEPARTMENT_LABELS_5[input.department]['fr-FR']
+        : 'consultation générale';
+    const baseFr = cleanedSymptoms
+      ? `Je souhaite prendre un premier rendez-vous (${deptFr}) : ${cleanedSymptoms.replace(/[.。]+$/, '')}.`
+      : `Je souhaite prendre un premier rendez-vous (${deptFr}) : ${CARE_EXAMPLES_5['fr-FR'].symptoms}`;
+    if (filledSlots.length === 0) return baseFr;
+    const slotSentenceFr =
+      filledSlots.length === 1 && EARLIEST_SLOT_PATTERN.test(filledSlots[0])
+        ? 'Créneaux souhaités : Dès que possible aujourd’hui (premier créneau disponible).'
+        : filledSlots.length === 1 && TODAY_SLOT_PATTERN.test(filledSlots[0])
+        ? 'Créneaux souhaités : Dans la journée d’aujourd’hui.'
+        : `Créneaux souhaités : ${filledSlots
+            .map((slot, idx) => `${idx === 0 ? '1er' : `${idx + 1}e`} choix : ${slot}`)
+            .join(', ')}.`;
+    return `${baseFr.replace(/[.。]+$/, '')}. ${slotSentenceFr}`;
+  }
+
+  if (effectiveLocale === 'en-US' || input.lang === 'en') {
+    const baseEnRaw =
+      cleanedSuggested ||
+      (cleanedSymptoms
         ? `I would like to book a first-visit appointment (${
             input.department !== 'ai_auto' && deptOption ? deptOption.labelEn : 'general consultation'
-          }): ${input.symptoms.trim().replace(/[.]+$/, '')}.`
+          }): ${cleanedSymptoms.replace(/[.]+$/, '')}.`
         : CARE_EXAMPLES.en.setupOpeningMessage);
-    if (filledSlots.length === 0) return base;
+    const baseEn = baseEnRaw.endsWith('.') ? baseEnRaw : `${baseEnRaw}.`;
+    if (filledSlots.length === 0) return baseEn;
+    if (filledSlots.length === 1 && EARLIEST_SLOT_PATTERN.test(filledSlots[0])) {
+      return `${baseEn} Preferred times: As soon as possible today (earliest available slot).`;
+    }
+    if (filledSlots.length === 1 && TODAY_SLOT_PATTERN.test(filledSlots[0])) {
+      return `${baseEn} Preferred times: Any available slot within today.`;
+    }
     const slotLabels = filledSlots.map((slot, idx) => `#${idx + 1} ${slot}`).join(', ');
-    return `${base} Preferred times: ${slotLabels}.`;
+    return `${baseEn} Preferred times: ${slotLabels}.`;
   }
 
   const deptPrefix =
     input.department !== 'ai_auto' && deptOption ? `${deptOption.labelJa}の` : '';
   const baseJa =
-    input.suggestedIntent?.trim() ||
-    (input.symptoms.trim()
-      ? `${input.symptoms.trim().replace(/[。．.]+$/, '')}のため、${deptPrefix}初診予約をお願いしたいです。`
+    cleanedSuggested ||
+    (cleanedSymptoms
+      ? `${cleanedSymptoms.replace(/[。．.]+$/, '')}のため、${deptPrefix}初診予約をお願いしたいです。`
       : CARE_EXAMPLES.ja.setupOpeningMessage);
-  if (filledSlots.length === 0) return baseJa;
-  const slotLabelsJa = filledSlots
-    .map((slot, idx) => `第${idx + 1}希望：${slot}`)
-    .join('、');
-  return `${baseJa.replace(/[。．]+$/, '')}。希望日時は${slotLabelsJa}です。`;
+  if (filledSlots.length === 0) {
+    return baseJa.endsWith('。') ? baseJa : `${baseJa}。`;
+  }
+  const naturalSlotJa = formatJapanesePreferredTimesSentence(filledSlots);
+  return `${baseJa.replace(/[。．.]+$/, '')}。${naturalSlotJa}`;
 }
 
 export function getCustomPhraseErrorLabel(
   problem: 'empty' | 'too_long' | 'duplicate' | 'full',
   lang: UserLanguage,
+  locale?: SupportedLocale,
 ): string {
+  const effectiveLocale = locale ?? (lang === 'en' ? 'en-US' : 'ja-JP');
+  switch (effectiveLocale) {
+    case 'cmn-Hans-CN':
+      switch (problem) {
+        case 'empty':
+          return '请输入常用语句。';
+        case 'too_long':
+          return `请控制在 ${MAX_PATIENT_TEXT_LENGTH} 字以内。`;
+        case 'duplicate':
+          return '该语句已经保存过了。';
+        case 'full':
+          return `最多可保存 ${MAX_CUSTOM_PHRASES} 条，请先删除不常用的语句。`;
+      }
+      break;
+    case 'yue-Hant-HK':
+      switch (problem) {
+        case 'empty':
+          return '請輸入常用句子。';
+        case 'too_long':
+          return `請保持喺 ${MAX_PATIENT_TEXT_LENGTH} 字以內。`;
+        case 'duplicate':
+          return '呢句已經儲存咗。';
+        case 'full':
+          return `最多只可以儲存 ${MAX_CUSTOM_PHRASES} 句，請先刪除唔用嘅句子。`;
+      }
+      break;
+    case 'ko-KR':
+      switch (problem) {
+        case 'empty':
+          return '문구를 입력해 주세요.';
+        case 'too_long':
+          return `${MAX_PATIENT_TEXT_LENGTH}자 이내로 입력해 주세요.`;
+        case 'duplicate':
+          return '이미 저장된 문구입니다.';
+        case 'full':
+          return `최대 ${MAX_CUSTOM_PHRASES}개까지 등록할 수 있습니다. 사용하지 않는 문구를 먼저 삭제해 주세요.`;
+      }
+      break;
+    case 'fr-FR':
+      switch (problem) {
+        case 'empty':
+          return 'Veuillez saisir une phrase.';
+        case 'too_long':
+          return `Veuillez limiter le texte à ${MAX_PATIENT_TEXT_LENGTH} caractères.`;
+        case 'duplicate':
+          return 'Cette phrase est déjà enregistrée.';
+        case 'full':
+          return `Vous pouvez enregistrer jusqu’à ${MAX_CUSTOM_PHRASES} phrases. Supprimez d’abord celles inutilisées.`;
+      }
+      break;
+    case 'en-US':
+      switch (problem) {
+        case 'empty':
+          return 'Please enter a phrase.';
+        case 'too_long':
+          return `Please keep it within ${MAX_PATIENT_TEXT_LENGTH} characters.`;
+        case 'duplicate':
+          return 'This phrase is already saved.';
+        case 'full':
+          return `You can save up to ${MAX_CUSTOM_PHRASES} phrases. Please delete unused ones first.`;
+      }
+      break;
+    case 'ja-JP':
+    default:
+      break;
+  }
   if (lang === 'en') {
     switch (problem) {
       case 'empty':
@@ -881,11 +1255,33 @@ export function getCustomPhraseErrorLabel(
   }
 }
 
-export function getVoiceLabel(voice: SpeechVoice, lang: UserLanguage): string {
-  if (lang === 'en') {
-    return voice === 'female' ? 'Female Voice' : 'Male Voice';
+export function getVoiceLabel(
+  voice: SpeechVoice,
+  lang: UserLanguage,
+  locale?: SupportedLocale,
+): string {
+  const effectiveLocale = locale ?? (lang === 'en' ? 'en-US' : 'ja-JP');
+  switch (effectiveLocale) {
+    case 'cmn-Hans-CN':
+      return voice === 'female' ? '女声（温和清晰）' : '男声（沉稳清晰）';
+    case 'yue-Hant-HK':
+      return voice === 'female' ? '女聲' : '男聲';
+    case 'ko-KR':
+      return voice === 'female' ? '여성 음성' : '남성 음성';
+    case 'fr-FR':
+      return voice === 'female' ? 'Voix féminine' : 'Voix masculine';
+    case 'en-US':
+      return voice === 'female' ? 'Female Voice' : 'Male Voice';
+    case 'ja-JP':
+    default:
+      return lang === 'en'
+        ? voice === 'female'
+          ? 'Female Voice'
+          : 'Male Voice'
+        : voice === 'female'
+        ? '女性の声'
+        : '男性の声';
   }
-  return voice === 'female' ? '女性の声' : '男性の声';
 }
 
 export interface SandboxQuickPhraseItem {

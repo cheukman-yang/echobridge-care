@@ -22,8 +22,13 @@ import {
   clearCustomPhrases,
   saveCustomPhrases,
 } from '@/lib/customPhrases';
+import {
+  GUIDE_DISMISSED_STORAGE_KEY,
+  resetGuideStoreForTests,
+} from '@/lib/guideStore';
 import { HOME_HUB_RESET_HREF, resetHomeHubStoreForTests } from '@/lib/homeReset';
-import { clearUserLanguage, saveUserLanguage } from '@/lib/userLanguage';
+import { buildWizardOpeningMessage } from '@/lib/i18n';
+import { clearUserLanguage, saveUserLanguage, saveUserLocale } from '@/lib/userLanguage';
 import { FakeWebSocket } from '../helpers/fakeWebSocket';
 
 describe('EchoBridge Care 全フェーズ統合UI・双方向言語モード・審査員ワンタップ進行検証', () => {
@@ -34,6 +39,7 @@ describe('EchoBridge Care 全フェーズ統合UI・双方向言語モード・�
     window.sessionStorage.clear();
     window.localStorage.clear();
     resetHomeHubStoreForTests();
+    resetGuideStoreForTests();
     resetCareSpeechCache();
     clearSavedConsultations();
     clearSavedReservations();
@@ -48,38 +54,48 @@ describe('EchoBridge Care 全フェーズ統合UI・双方向言語モード・�
     vi.unstubAllGlobals();
   });
 
-  it('トップ画面（/）は言語切替スイッチと2つの大きなモード選択カードのみを表示し、不要なWebSocket接続を一切行わない', () => {
+  it('トップ画面（/）は上部ヘッダーの重複言語バーを隠し、「あなたの言語」6言語カード（3×2）＋AI症状トリアージ進行CTA＋控えめなサブ導線のみを表示し、不要なWebSocket接続を一切行わない', () => {
     render(<EchoBridgeCareHomePage />);
 
     // WebSocket接続がゼロ件であること（npm run dev 単体起動時のコンソール赤エラーゼロ）
     expect(FakeWebSocket.instances).toHaveLength(0);
 
+    // 初期ファーストビューでは上部ヘッダーの重複言語バーが非表示であること
+    expect(screen.queryByTestId('header-locale-switcher')).toBeNull();
+
     expect(screen.getByText('EchoBridge Care')).toBeTruthy();
     expect(screen.getByText('あなたの言語 / Select Your Language')).toBeTruthy();
     expect(screen.getByRole('button', { name: '🇯🇵 日本語' })).toBeTruthy();
     expect(screen.getByRole('button', { name: '🇺🇸 English' })).toBeTruthy();
+    expect(screen.getByTestId('lang-option-cmn-Hans-CN')).toBeTruthy();
+    expect(screen.getByTestId('lang-option-yue-Hant-HK')).toBeTruthy();
+    expect(screen.getByTestId('lang-option-ko-KR')).toBeTruthy();
+    expect(screen.getByTestId('lang-option-fr-FR')).toBeTruthy();
 
-    // 2つの大きなモード選択カードのみ（今押すべき1箇所 hub-card-booking のみに animate-action-cue が付与されていること）
-    const bookingCard = screen.getByTestId('hub-card-booking');
-    expect(bookingCard.textContent).toContain('🏥 病院を探す・AIで予約電話する');
-    expect(bookingCard.className).toContain('animate-action-cue');
-    const consultCard = screen.getByTestId('hub-card-consult') as HTMLAnchorElement;
-    expect(consultCard.textContent).toContain('🩺 診察室で使う（対面診察・上下反転モード）');
-    expect(consultCard.getAttribute('href')).toBe('/consult');
-    expect(consultCard.className).not.toContain('animate-action-cue');
+    // メインCTA「次へ：AI症状トリアージへ進む」のみに animate-action-cue が付与され、サブ導線は控えめに静止していること
+    const triagePrimaryBtn = screen.getByTestId('hub-card-triage');
+    expect(triagePrimaryBtn.textContent).toContain('次へ：AI症状トリアージへ進む');
+    expect(triagePrimaryBtn.className).toContain('animate-action-cue');
+
+    const bookingSubBtn = screen.getByTestId('hub-card-booking');
+    expect(bookingSubBtn.className).not.toContain('animate-action-cue');
+    const consultSubLink = screen.getByTestId('hub-card-consult') as HTMLAnchorElement;
+    expect(consultSubLink.getAttribute('href')).toBe('/consult');
+    expect(consultSubLink.className).not.toContain('animate-action-cue');
+    expect(screen.getByTestId('hub-step5-dock')).toBeTruthy();
 
     // 不要な日常連絡や招待参加リンクが存在しないこと
     expect(screen.queryByText('通話の目的')).toBeNull();
     expect(screen.queryByText('日常の連絡')).toBeNull();
     expect(screen.queryByText('招待を受け取った方')).toBeNull();
 
-    // 🇺🇸 English 選択時にハブ画面全体が自然な英語へ切り替わること
+    // 🇺🇸 English 選択時にスタート画面全体が即座に自然な英語へ切り替わること
     fireEvent.click(screen.getByRole('button', { name: '🇺🇸 English' }));
-    expect(screen.getByTestId('hub-card-booking').textContent).toContain(
-      '🏥 Find a Clinic & Book by AI Call',
+    expect(screen.getByTestId('hub-card-triage').textContent).toContain(
+      'Next: Proceed to AI Symptom Triage',
     );
     expect(screen.getByTestId('hub-card-consult').textContent).toContain(
-      '🩺 Use in Exam Room (Face-to-Face 180° Mode)',
+      'Open Face-to-Face Consult Mode',
     );
   });
 
@@ -499,16 +515,11 @@ describe('EchoBridge Care 全フェーズ統合UI・双方向言語モード・�
     expect(screen.getByTestId('consult-setup-step-1')).toBeTruthy();
     expect(screen.queryByTestId('consult-setup-step-2')).toBeNull();
 
-    // 対話言語ペアの3択セレクターが表示されていること
+    // 選択言語（初期 ja-JP）と連動し、国内受診モードが表示され海外ペアは非表示であること
     expect(screen.getByTestId('lang-pair-ja_ja').textContent).toContain(
       '🇯🇵 患者: 日本語 ⇄ 医師: 日本語',
     );
-    expect(screen.getByTestId('lang-pair-en_ja').textContent).toContain(
-      '🇺🇸 患者: English ⇄ 医師: 日本語',
-    );
-    expect(screen.getByTestId('lang-pair-ja_en').textContent).toContain(
-      '✈️ 患者: 日本語 ⇄ 医師: English',
-    );
+    expect(screen.queryByTestId('lang-pair-ja_en')).toBeNull();
 
     // 予約記録がある未読み込み状態では「予約情報を読み込む」ボタンのみが閃光誘導され、「次へ進む」へ切り替わること
     expect(screen.getByTestId('apply-reservation-handoff-button').className).toContain(
@@ -766,6 +777,15 @@ describe('EchoBridge Care 全フェーズ統合UI・双方向言語モード・�
     vi.stubGlobal('fetch', fetchMock);
 
     render(<FaceToFaceConsultPage />);
+
+    // ヘッダーで外国語（🇺🇸 English）を選ぶと「🇺🇸 患者: English ⇄ 医師: 日本語」と「✈️ 患者: 日本語 ⇄ 医師: English」が動的に表示される
+    fireEvent.click(screen.getByTestId('header-locale-en-US'));
+    expect(screen.getByTestId('lang-pair-en_ja').textContent).toContain(
+      '🇺🇸 患者: English ⇄ 医師: 日本語',
+    );
+    expect(screen.getByTestId('lang-pair-ja_en').textContent).toContain(
+      '✈️ 患者: 日本語 ⇄ 医師: English',
+    );
 
     // 準備 Step 1 で「✈️ 患者: 日本語 ⇄ 医師: English」を選択し、準備 Step 2 へ進んで開始
     fireEvent.click(screen.getByTestId('lang-pair-ja_en'));
@@ -1204,13 +1224,16 @@ describe('EchoBridge Care 全フェーズ統合UI・双方向言語モード・�
       ).toBeTruthy();
     });
 
+    const sandboxHeader = screen.getByTestId('sandbox-quick-phrases-header');
+    expect(sandboxHeader.textContent).toContain('即答フレーズ（ワンタップ伝達）：');
+    expect(screen.getByTestId('sandbox-toggle-saved-phrases-button')).toBeTruthy();
+
     const sandboxScroll = screen.getByTestId('sandbox-quick-phrases-scroll-container');
     expect(sandboxScroll.className).toContain('overflow-x-auto');
     expect(sandboxScroll.className).toContain('touch-pan-x');
     expect(sandboxScroll.className).toContain('scroll-smooth');
     expect(screen.getByTestId('sandbox-quick-phrases-right-fade')).toBeTruthy();
-    const sandboxRightBtn = screen.getByTestId('sandbox-quick-phrases-scroll-right');
-    fireEvent.click(sandboxRightBtn);
+    fireEvent.click(screen.getByTestId('sandbox-quick-phrases-scroll-right'));
 
     fireEvent.click(screen.getByRole('button', { name: /通話を終了して予約・経路を確認/ }));
 
@@ -1768,5 +1791,521 @@ describe('EchoBridge Care 全フェーズ統合UI・双方向言語モード・�
       expect(screen.getByText('明日の午前10時30分で予約をお願いいたします。')).toBeTruthy();
     });
   });
+
+  it('6言語統合ブラッシュアップ検証：最上部3×2言語カード・フランス語(fr-FR)通話＆当日受診多言語化・対面診察の動的6言語ペア・浮動ガイド矢印＆マイクロ触覚フィードバックが動作する', async () => {
+    const vibrateSpy = vi.fn(() => true);
+    Object.defineProperty(window.navigator, 'vibrate', {
+      value: vibrateSpy,
+      configurable: true,
+      writable: true,
+    });
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        if (url.includes('/api/sandbox-reception')) {
+          return new Response(
+            JSON.stringify({
+              receptionistJa: 'お電話ありがとうございます。明日の午前10時30分はいかがでしょうか？',
+              receptionistEn: 'Bonjour, diriez-vous demain à 10h30 ?',
+              isReservationConfirmed: false,
+              suggestions: [
+                {
+                  text: 'はい、明日の午前10時30分でお願いいたします。',
+                  displayText: 'Oui, demain à 10h30 me convient.',
+                  tag: 'Confirmer',
+                },
+              ],
+              ai: { source: 'fallback', reason: 'not_configured' },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response(JSON.stringify({ available: false }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }),
+    );
+
+    // 1. トップページの最上部ファーストビューに「あなたの言語（6言語 3×2 グリッド）」と浮動ガイドバッジが配置されていること
+    const hubView = render(<EchoBridgeCareHomePage />);
+    const homeContainer = screen.getByTestId('home-hub').firstElementChild as HTMLElement;
+    const topLanguageHero = screen.getByTestId('hub-top-language-hero');
+    expect(homeContainer.firstElementChild).toBe(topLanguageHero);
+    expect(screen.getByTestId('hub-language-guide')).toBeTruthy();
+    expect(screen.getByTestId('lang-option-fr-FR').textContent).toContain('🇫🇷 Français');
+
+    // フランス語を選択すると、浮動ガイドバッジが「② AI症状トリアージへ進む」へ自動移動し、微細な触覚フィードバックが発火すること
+    fireEvent.click(screen.getByTestId('lang-option-fr-FR'));
+    expect(vibrateSpy).toHaveBeenCalled();
+    expect(screen.queryByTestId('hub-language-guide')).toBeNull();
+    expect(screen.getByTestId('hub-mode-guide').textContent?.toLowerCase()).toContain('triage ia');
+
+    // ガイドの「×」で非表示化（localStorage 永続保存）＆ヘッダーの「? Guide」ボタンからいつでも再表示できること
+    fireEvent.click(screen.getByTestId('hub-mode-guide-dismiss'));
+    expect(window.localStorage.getItem(GUIDE_DISMISSED_STORAGE_KEY)).toBe('1');
+    expect(screen.queryByTestId('hub-mode-guide')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('header-guide-toggle-button'));
+    expect(window.localStorage.getItem(GUIDE_DISMISSED_STORAGE_KEY)).toBeNull();
+    expect(screen.getByTestId('hub-mode-guide')).toBeTruthy();
+
+    // 当日受診モード（Step 5）がフランス語UIになりつつ、受付提示カード上段は病院日本語（ja-JP）を維持すること
+    fireEvent.click(screen.getByTestId('step5-toggle-button'));
+    expect(screen.getByTestId('reception-card-ja').textContent).toContain('ja-JP');
+    expect(screen.getByTestId('reception-card-ja').textContent).toContain('受付をお願いします');
+    expect(screen.getByTestId('reception-card-user').textContent).toContain('Français');
+    hubView.unmount();
+
+    // 2. 通話画面（SandboxCallView）がフランス語（fr-FR）で全ボタン・即答フレーズを表示すること
+    saveUserLocale('fr-FR');
+    const callView = render(
+      <SandboxCallView
+        intent="Demande de premier rendez-vous"
+        voice="female"
+        clinic={SANDBOX_CLINIC}
+        onExit={() => {}}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('sandbox-toggle-suggestions-button').textContent).toContain(
+        '💡 Ouvrir les 1 réponses IA suggérées ▲',
+      );
+    });
+    expect(screen.getByTestId('sandbox-quick-phrases-bar').textContent).toContain(
+      'Oui, s’il vous plaît',
+    );
+    expect(screen.getByTestId('sandbox-send-button').textContent).toContain('📤 Envoyer');
+    expect(screen.getByTestId('sandbox-active-polish-button').textContent).toContain('✨ Polir IA');
+    callView.unmount();
+
+    // 3. 対面診察モード（/consult）の言語ペア＆画面全体UIが 6言語（fr-FR）に動的連動すること
+    render(<FaceToFaceConsultPage />);
+    expect(screen.getByTestId('lang-pair-domestic').textContent).toContain(
+      '🇫🇷 患者: Français ⇄ 医師: 日本語',
+    );
+    expect(screen.getByTestId('lang-pair-ja_en').textContent).toContain(
+      '✈️ 患者: 日本語 ⇄ 医師: Français',
+    );
+    expect(screen.getByTestId('consult-setup-next-button').textContent).toContain(
+      'Suivant : Symptômes & Phrases enregistrées',
+    );
+  });
+
+  it('Step 0/Step 1 完全分離・GPS現在地取得・6言語完全同期・発信前確認の希望日時重複ゼロを検証する', async () => {
+    // 1. 単体検証：buildWizardOpeningMessage に既に希望日時を含む suggestedIntent が渡されても絶対に2回重複付与されず自然な敬語になること
+    const dedupJa = buildWizardOpeningMessage({
+      symptoms: '38度の発熱と咽頭痛',
+      department: 'internal',
+      preferredSlots: ['最短（今から一番早い時間）', '', ''],
+      suggestedIntent:
+        '38度の発熱と咽頭痛のため、内科の初診予約をお願いしたいです。希望日時は第1希望：最短（今から一番早い時間）です。',
+      lang: 'ja',
+      locale: 'ja-JP',
+    });
+    expect(dedupJa.match(/希望日時は/g)?.length ?? 0).toBe(1);
+    expect(dedupJa).toContain('希望日時は、本日これから最短で受診可能な時間帯を希望します。');
+
+    const dedupEn = buildWizardOpeningMessage({
+      symptoms: '38°C fever and sore throat',
+      department: 'internal',
+      preferredSlots: ['Today PM', 'Tomorrow AM', ''],
+      suggestedIntent:
+        'I would like to book an appointment. Preferred times: #1 Today PM.',
+      lang: 'en',
+      locale: 'en-US',
+    });
+    expect(dedupEn.match(/Preferred times:/g)?.length ?? 0).toBe(1);
+
+    // 2. GPS モック（navigator.geolocation.getCurrentPosition）と API モック
+    const getCurrentPositionMock = vi.fn((success: PositionCallback) => {
+      success({
+        coords: {
+          latitude: 35.6812,
+          longitude: 139.7671,
+          accuracy: 20,
+          altitude: null,
+          altitudeAccuracy: null,
+          heading: null,
+          speed: null,
+          toJSON: () => ({}),
+        },
+        timestamp: Date.now(),
+        toJSON: () => ({}),
+      });
+    });
+    Object.defineProperty(window.navigator, 'geolocation', {
+      value: { getCurrentPosition: getCurrentPositionMock },
+      configurable: true,
+    });
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        if (url.includes('/api/triage')) {
+          return new Response(
+            JSON.stringify({
+              urgency_level: 'STANDARD',
+              is_red_flag: false,
+              symptom_codes: ['fever'],
+              recommended_department_ja: '内科',
+              recommended_department_user: '내과',
+              department_choice: 'internal',
+              visual_observations: [],
+              visual_observations_ja: [],
+              follow_up_questions: [],
+              objective_symptom_memo_ja: '昨夜からの38℃発熱・咽頭痛',
+              objective_symptom_memo_user: '어젯밤부터 38도 발열 및 인후통',
+              grounded_protocols: [
+                {
+                  symptom_code: 'fever',
+                  protocol_id: 'MHLW-7119-101',
+                  protocol_source: '厚生労働省・総務省消防庁『#7119 緊急度判定プロトコル』',
+                  urgency_level: 'STANDARD',
+                  is_red_flag: false,
+                  label_ja: '発熱・咽頭痛',
+                  label_user: '발열 · 인후통',
+                  recommended_department_ja: '内科',
+                  recommended_department_user: '내과',
+                  action_guide_ja: '内科外来をご受診ください。',
+                  action_guide_user: '내과 외래 진료를 받으세요.',
+                },
+              ],
+              protocol_data_source: 'local_master',
+              emergency_card: null,
+              disclaimer_ja:
+                '本機能は医療診断・病名の特定を行うものではなく、公的緊急度判定基準に基づく受診目安の案内です。',
+              disclaimer_user:
+                '본 기능은 의료 진단이 아니며 공식 긴급도 판정 기준에 따른 수진 안내입니다.',
+              ai: { source: 'fallback', reason: 'not_configured' },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (url.includes('/api/clinic-search')) {
+          return new Response(
+            JSON.stringify({
+              organizedSymptoms: '昨夜からの38℃発熱・咽頭痛',
+              organizedSymptomsEn: '증상 요약: 어젯밤부터 38도 발열 (내과 진료 권장)',
+              recommendedDepartments: ['내과'],
+              urgencyNote: '심한 호흡곤란 시 즉시 119번을 이용하세요.',
+              suggestedIntent:
+                '다음 증상으로 내과 초진 예약을 부탁드립니다: 38도 발열. 희망 진료 일시: 1순위 가장 빠른 시간.',
+              clinics: [SANDBOX_CLINIC],
+              ai: { source: 'fallback', reason: 'not_configured' },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (url.includes('/api/places')) {
+          return new Response(
+            JSON.stringify({
+              source: 'mock_fallback',
+              resolvedSlotLabel: '가장 빠른 시간',
+              appliedFilter: 'earliest',
+              places: [SANDBOX_CLINIC],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response(JSON.stringify({ available: false }), { status: 200 });
+      }),
+    );
+
+    const view = render(<EchoBridgeCareHomePage />);
+
+    // 韓国語（ko-KR）を選択 -> Step 0 へ進む
+    fireEvent.click(screen.getByTestId('lang-option-ko-KR'));
+    fireEvent.click(screen.getByTestId('hub-card-triage'));
+
+    // Step 0 段階的動的ガイド検証：①未入力 -> ②入力後（公的プロトコル照合ボタン） -> ③照合完了後（Step 1 進行CTA）
+    expect(screen.getByTestId('step0-floating-guide').textContent).toContain('①');
+    expect(screen.queryByTestId('use-gps-button')).toBeNull();
+    expect(screen.queryByTestId('unified-preferred-timing-section')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('step0-fill-standard-button'));
+    expect(screen.getByTestId('step0-floating-guide').textContent).toContain('②');
+
+    fireEvent.click(screen.getByTestId('step0-run-triage-button'));
+    await waitFor(() => {
+      expect(screen.getByTestId('triage-proceed-step1-button')).toBeTruthy();
+    });
+    expect(screen.getByTestId('step0-floating-guide').textContent).toContain('③');
+
+    // Step 1（受診条件：GPS・希望エリア・希望日時）へ進む
+    fireEvent.click(screen.getByTestId('triage-proceed-step1-button'));
+    expect(screen.getByTestId('wizard-step-1')).toBeTruthy();
+
+    // GPS現在地取得ボタンの動作検証（韓国語ラベルで座標が自動入力されること）
+    const gpsBtn = screen.getByTestId('use-gps-button');
+    expect(gpsBtn.textContent).toContain('현재 위치 사용 (GPS)');
+    fireEvent.click(gpsBtn);
+    expect(getCurrentPositionMock).toHaveBeenCalledTimes(1);
+    const areaInput = document.getElementById('wizard-area') as HTMLInputElement;
+    expect(areaInput.value).toContain('35.681');
+    expect(areaInput.value).toContain('139.767');
+
+    // Step 2 -> Step 3 へ進み、韓国語UIが完全同期されつつ病院向け日本語読み上げプレビューに自然な敬語で1回だけ希望日時が含まれること
+    fireEvent.click(screen.getByTestId('wizard-step1-next'));
+    await waitFor(() => {
+      expect(screen.getByTestId('wizard-step-2')).toBeTruthy();
+    });
+    expect(screen.getByTestId('sandbox-clinic-card').textContent).toContain('모의 클리닉');
+
+    fireEvent.click(screen.getByTestId('select-sandbox-clinic-button'));
+    expect(screen.getByTestId('wizard-step-3')).toBeTruthy();
+
+    const intentTextarea = document.getElementById('wizard-intent') as HTMLTextAreaElement;
+    expect(intentTextarea.value).toContain(
+      '희망 진료 일시: 오늘부터 가장 빠른 진료 가능 시간대를 희망합니다.',
+    );
+    expect(intentTextarea.value.match(/희망 진료 일시:/g)?.length ?? 0).toBe(1);
+
+    const jpPreview = screen.getByTestId('greeting-preview').textContent ?? '';
+    expect(jpPreview).toContain('初診予約をお願いしたいです');
+    expect(jpPreview).toContain('希望日時は、本日これから最短で受診可能な時間帯を希望します。');
+    expect(jpPreview.match(/希望日時は/g)?.length ?? 0).toBe(1);
+
+    view.unmount();
+  });
+
+  it('希望エリア・出発地の「✨ 例を入力」、希望日時の自然文整形（最短・今日中・複数候補）、通話画面の即答フレーズ1行集約、広東語診察後サマリーを検証する', async () => {
+    // 1. 希望日時の自然な日本語整形（最短 / 今日中 / 曜日・複数希望）
+    const msgEarliest = buildWizardOpeningMessage({
+      symptoms: '38度の発熱',
+      department: 'internal',
+      preferredSlots: ['最短（今から一番早い時間）', '', ''],
+      lang: 'ja',
+      locale: 'ja-JP',
+    });
+    expect(msgEarliest).toContain('希望日時は、本日これから最短で受診可能な時間帯を希望します。');
+    expect(msgEarliest).not.toContain('第1希望:最短');
+
+    const msgToday = buildWizardOpeningMessage({
+      symptoms: '38度の発熱',
+      department: 'internal',
+      preferredSlots: ['今日中（本日空いている枠）', '', ''],
+      lang: 'ja',
+      locale: 'ja-JP',
+    });
+    expect(msgToday).toContain('希望日時は、本日中の受診を希望します。');
+
+    const msgMulti = buildWizardOpeningMessage({
+      symptoms: '38度の発熱',
+      department: 'internal',
+      preferredSlots: ['今日の午後（14:00〜17:00）', '明日の午前（10:00〜12:00）', ''],
+      lang: 'ja',
+      locale: 'ja-JP',
+    });
+    expect(msgMulti).toContain(
+      '希望日時は、第1希望が今日の午後（14:00〜17:00）、第2希望が明日の午前（10:00〜12:00）です。',
+    );
+
+    const msgWeekday = buildWizardOpeningMessage({
+      symptoms: '38度の発熱',
+      department: 'internal',
+      preferredSlots: ['水曜日 希望', '', ''],
+      lang: 'ja',
+      locale: 'ja-JP',
+    });
+    expect(msgWeekday).toContain('希望日時は、第1希望が水曜日です。');
+
+    // 2. Step 1 の「4. 希望エリア」＆「出発地・スタート地点」の「✨ 例を入力」ワンタップ自動入力
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (url.includes('/api/triage')) {
+          return new Response(
+            JSON.stringify({
+              urgency_level: 'STANDARD',
+              is_red_flag: false,
+              symptom_codes: ['fever'],
+              recommended_department_ja: '内科',
+              recommended_department_user: '内科',
+              department_choice: 'internal',
+              visual_observations: [],
+              visual_observations_ja: [],
+              follow_up_questions: [],
+              objective_symptom_memo_ja: '昨夜からの38℃発熱・咽頭痛',
+              objective_symptom_memo_user: '昨夜からの38℃発熱・咽頭痛',
+              grounded_protocols: [],
+              protocol_data_source: 'local_master',
+              emergency_card: null,
+              disclaimer_ja: '受診目安の案内です。',
+              disclaimer_user: '受診目安の案内です。',
+              ai: { source: 'fallback', reason: 'not_configured' },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (url.includes('/api/sandbox-reception')) {
+          return new Response(
+            JSON.stringify({
+              receptionistJa: 'お電話ありがとうございます。',
+              suggestions: [{ text: 'お願いします。', tag: '確認' }],
+              isReservationConfirmed: false,
+              ai: { source: 'fallback', reason: 'not_configured' },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (url.includes('/api/consult')) {
+          const parsedBody = init?.body ? JSON.parse(String(init.body)) : {};
+          if (parsedBody.action === 'patient_polish') {
+            return new Response(
+              JSON.stringify({
+                japaneseMedicalText: '昨晩から発熱と喉の痛みがあります。',
+                englishText: '主要症狀：尋晚開始發燒38.2度同喉嚨痛。',
+                ai: { source: 'fallback', reason: 'not_configured' },
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } },
+            );
+          }
+          if (parsedBody.action === 'simulate_doctor') {
+            return new Response(
+              JSON.stringify({
+                doctorJa: '本日はどのような症状でしょうか？',
+                doctorEn: '請問今日邊度唔舒服？',
+                suggestions: [
+                  {
+                    text: '昨日の夜から喉の痛みがあります。',
+                    displayText: '尋晚開始喉嚨痛。',
+                    tag: '尋晚起',
+                  },
+                ],
+                ai: { source: 'fallback', reason: 'not_configured' },
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } },
+            );
+          }
+          return new Response(
+            JSON.stringify({
+              chiefComplaint: '38.2度の発熱、咽頭痛（喉の痛み）の相談',
+              chiefComplaintEn: '尋晚開始發燒38.2度同喉嚨痛',
+              diagnosticPoints: [
+                '主訴：38.2度の発熱、咽頭痛（喉の痛み）の相談',
+                '所見：咽頭の発赤あり',
+              ],
+              diagnosticPointsEn: [
+                '主要症狀：尋晚開始發燒38.2度同喉嚨痛',
+                '檢查所見：喉嚨後壁有輕微紅腫發炎',
+              ],
+              prescriptionsAndInstructions: [
+                '処方：抗炎症薬および解熱鎮痛薬（5日分）',
+                '療養指示：十分な水分補給と安静',
+              ],
+              prescriptionsAndInstructionsEn: [
+                '處方藥物：消炎藥及退燒止痛藥（5日份量）',
+                '護理及休息指示：多飲水並充分休息',
+              ],
+              followUp: {
+                spokenText: null,
+                recommendedDate: null,
+                recommendedStartTime: '',
+                title: '覆診（EchoBridge Care 模擬診所）',
+                details: '',
+              },
+              ai: { source: 'fallback', reason: 'not_configured' },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response(JSON.stringify({ available: false }), { status: 200 });
+      }),
+    );
+
+    const homeView = render(<EchoBridgeCareHomePage />);
+    const heroTitle = screen.getByTestId('hub-hero-title');
+    expect(heroTitle.className).toContain('text-lg');
+    expect(heroTitle.className).toContain('sm:text-2xl');
+    expect(heroTitle.className).toContain('leading-snug');
+    expect(heroTitle.textContent).toBe('言語を選んで受診サポートを開始');
+
+    fireEvent.click(screen.getByTestId('lang-option-en-US'));
+    expect(screen.getByTestId('hub-hero-title').textContent).toBe('Choose Your Language to Begin');
+    fireEvent.click(screen.getByTestId('lang-option-ja-JP'));
+
+    fireEvent.click(screen.getByTestId('hub-card-triage'));
+    fireEvent.click(screen.getByTestId('step0-fill-standard-button'));
+    fireEvent.click(screen.getByTestId('step0-run-triage-button'));
+    await waitFor(() => {
+      expect(screen.getByTestId('triage-proceed-step1-button')).toBeTruthy();
+    });
+    fireEvent.click(screen.getByTestId('triage-proceed-step1-button'));
+
+    // 駅名プリセットチップから「上野駅周辺」が削除され、「新宿駅周辺」「東京駅周辺」「渋谷駅周辺」の3つが横1行（grid-cols-3）で表示されること
+    const presetContainer = screen.getByTestId('area-preset-chips');
+    expect(presetContainer.className).toContain('grid-cols-3');
+    expect(screen.getByTestId('area-preset-chip-0').textContent).toContain('新宿駅周辺');
+    expect(screen.getByTestId('area-preset-chip-1').textContent).toContain('東京駅周辺');
+    expect(screen.getByTestId('area-preset-chip-2').textContent).toContain('渋谷駅周辺');
+    expect(screen.queryByTestId('area-preset-chip-3')).toBeNull();
+    expect(presetContainer.textContent).not.toContain('上野駅周辺');
+
+    // 「4. 希望エリア」セクションの「✨ 例を入力」ボタンは1個に統合され、希望エリアと出発地の両方を一括自動入力すること
+    expect(screen.queryByTestId('origin-fill-example-button')).toBeNull();
+    fireEvent.click(screen.getByTestId('area-fill-example-button'));
+    expect((screen.getByTestId('wizard-area-input') as HTMLInputElement).value).toBe('渋谷駅周辺');
+    expect((screen.getByTestId('wizard-origin-input') as HTMLInputElement).value).toBe('新宿駅');
+
+    // フランス語（fr-FR）に切り替えた場合も1個のボタンから仏語駅名ペアが一括入力され、3チップに収まること
+    fireEvent.click(screen.getByTestId('header-locale-fr-FR'));
+    expect(screen.queryByTestId('area-preset-chip-3')).toBeNull();
+    fireEvent.click(screen.getByTestId('area-fill-example-button'));
+    expect((screen.getByTestId('wizard-area-input') as HTMLInputElement).value).toBe(
+      'Gare de Shibuya',
+    );
+    expect((screen.getByTestId('wizard-origin-input') as HTMLInputElement).value).toBe(
+      'Gare de Shinjuku',
+    );
+    fireEvent.click(screen.getByTestId('header-locale-ja-JP'));
+    homeView.unmount();
+
+    // 3. SandboxCallView の即答フレーズ・登録文レイアウトが /consult と同一の2段コンパクト構造（上段ヘッダー＋下段QuickPhraseRail＋右送りボタン）になっていること
+    const callView = render(
+      <SandboxCallView
+        intent="初診予約をお願いしたいです。"
+        voice="female"
+        clinic={SANDBOX_CLINIC}
+        onExit={() => {}}
+      />,
+    );
+    const headerRow = screen.getByTestId('sandbox-quick-phrases-header');
+    expect(headerRow.textContent).toContain('即答フレーズ（ワンタップ伝達）：');
+    expect(headerRow.textContent).toContain('📌 登録文');
+    const quickScroll = screen.getByTestId('sandbox-quick-phrases-scroll-container');
+    expect(quickScroll.className).toContain('overflow-x-auto');
+    expect(quickScroll.className).toContain('touch-pan-x');
+    expect(screen.getByTestId('sandbox-quick-phrases-scroll-right')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('sandbox-quick-phrases-scroll-right'));
+    callView.unmount();
+
+    // 4. /consult 完了時のサマリー画面で広東語（yue-Hant-HK）選択時に 🇭🇰 広東語 / 🇯🇵 日本語訳が正しく対表示されること
+    const consultView = render(<FaceToFaceConsultPage />);
+    fireEvent.click(screen.getByTestId('header-locale-yue-Hant-HK'));
+    fireEvent.click(screen.getByTestId('consult-setup-next-button'));
+    fireEvent.click(screen.getByTestId('consult-fill-example-button'));
+    fireEvent.click(screen.getByTestId('start-consult-button'));
+    await waitFor(() => {
+      expect(screen.getByTestId('end-consult-bar-button')).toBeTruthy();
+    });
+    fireEvent.click(screen.getByTestId('end-consult-bar-button'));
+    await waitFor(() => {
+      expect(screen.getByTestId('consultation-summary-card')).toBeTruthy();
+    });
+    const summaryText = screen.getByTestId('consultation-summary-card').textContent ?? '';
+    expect(summaryText).toContain('🇭🇰 尋晚開始發燒38.2度同喉嚨痛');
+    expect(summaryText).toContain('🇯🇵 38.2度の発熱、咽頭痛（喉の痛み）の相談');
+    expect(summaryText).toContain('主要症狀：');
+    expect(summaryText).toContain('處方藥物：');
+    expect(summaryText).not.toContain('Chief Complaint');
+    consultView.unmount();
+  });
 });
+
+
+
+
 

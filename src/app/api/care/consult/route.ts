@@ -11,12 +11,17 @@ const ConsultationTurnSchema = z.object({
   timestamp: z.string().max(80),
 });
 
+const SupportedLocaleSchema = z
+  .enum(['ja-JP', 'en-US', 'cmn-Hans-CN', 'yue-Hant-HK', 'ko-KR', 'fr-FR'])
+  .optional();
+
 const RequestSchema = z.discriminatedUnion('action', [
   z.object({
     action: z.literal('simulate_doctor'),
     chiefComplaint: z.string().max(500).default(''),
     history: z.array(ConsultationTurnSchema).max(50).default([]),
     userLanguage: z.enum(['ja', 'en']).default('ja'),
+    userLocale: SupportedLocaleSchema,
     doctorLanguage: z.enum(['ja', 'en']).default('ja'),
   }),
   z.object({
@@ -25,6 +30,7 @@ const RequestSchema = z.discriminatedUnion('action', [
     chiefComplaint: z.string().max(500).default(''),
     history: z.array(ConsultationTurnSchema).max(50).default([]),
     userLanguage: z.enum(['ja', 'en']).default('ja'),
+    userLocale: SupportedLocaleSchema,
     doctorLanguage: z.enum(['ja', 'en']).default('ja'),
   }),
   z.object({
@@ -32,6 +38,7 @@ const RequestSchema = z.discriminatedUnion('action', [
     text: z.string().trim().min(1).max(500),
     history: z.array(ConsultationTurnSchema).max(50).default([]),
     userLanguage: z.enum(['ja', 'en']).default('ja'),
+    userLocale: SupportedLocaleSchema,
     doctorLanguage: z.enum(['ja', 'en']).default('ja'),
   }),
   z.object({
@@ -40,6 +47,7 @@ const RequestSchema = z.discriminatedUnion('action', [
     chiefComplaint: z.string().max(500).default(''),
     clinicName: z.string().max(120).default('EchoBridge Care 模擬クリニック'),
     userLanguage: z.enum(['ja', 'en']).default('ja'),
+    userLocale: SupportedLocaleSchema,
     doctorLanguage: z.enum(['ja', 'en']).default('ja'),
   }),
 ]);
@@ -63,6 +71,7 @@ export async function POST(request: Request) {
         chiefComplaint: data.chiefComplaint,
         history: data.history,
         userLanguage: data.userLanguage,
+        userLocale: data.userLocale,
         doctorLanguage: data.doctorLanguage,
       });
       return NextResponse.json(result);
@@ -74,6 +83,7 @@ export async function POST(request: Request) {
         chiefComplaint: data.chiefComplaint,
         history: data.history,
         userLanguage: data.userLanguage,
+        userLocale: data.userLocale,
         doctorLanguage: data.doctorLanguage,
       });
       return NextResponse.json(result);
@@ -84,6 +94,7 @@ export async function POST(request: Request) {
         text: data.text,
         history: data.history,
         userLanguage: data.userLanguage,
+        userLocale: data.userLocale,
         doctorLanguage: data.doctorLanguage,
       });
       return NextResponse.json(result);
@@ -94,6 +105,7 @@ export async function POST(request: Request) {
       chiefComplaint: data.chiefComplaint,
       clinicName: data.clinicName,
       userLanguage: data.userLanguage,
+      userLocale: data.userLocale,
       doctorLanguage: data.doctorLanguage,
     });
     return NextResponse.json(summary);

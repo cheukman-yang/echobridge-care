@@ -20,6 +20,7 @@ import {
 } from '@/lib/appointment';
 import type { ScheduleProblem } from '@/lib/appointment';
 import type { AppointmentDraft, AppointmentField, AppointmentIssue } from '@/lib/callProtocol';
+import { getSharedUiCopy } from '@/lib/multilingual6Copy';
 import { buttonClass, cx } from './ui';
 
 /** 下書きの出どころ。AIが読み取ったものか、本人が一から入力するものか。 */
@@ -38,13 +39,15 @@ function Field({
   label,
   needsCheck = false,
   fromAi = false,
-  isEn = false,
+  requiredBadgeLabel,
+  aiExtractedBadgeLabel,
   children,
 }: {
   label: string;
   needsCheck?: boolean;
   fromAi?: boolean;
-  isEn?: boolean;
+  requiredBadgeLabel: string;
+  aiExtractedBadgeLabel: string;
   children: ReactNode;
 }) {
   return (
@@ -54,12 +57,12 @@ function Field({
         {label}
         {needsCheck && (
           <span className="rounded-full border border-caution-line bg-caution-soft px-2 py-0.5 text-[12px] font-bold text-caution">
-            {isEn ? 'Required' : '要確認'}
+            {requiredBadgeLabel}
           </span>
         )}
         {fromAi && (
           <span className="rounded-full border border-voice/40 bg-voice-soft px-2 py-0.5 text-[12px] font-bold text-voice-strong">
-            {isEn ? 'AI Extracted' : 'AIの読み取り'}
+            {aiExtractedBadgeLabel}
           </span>
         )}
       </span>
@@ -86,30 +89,140 @@ function Note({ tone, children }: { tone: NoteTone; children: ReactNode }) {
   );
 }
 
-function describeProblemEn(problem: ScheduleProblem): string {
-  switch (problem.code) {
-    case 'missing_date':
-      return 'Please select an appointment date.';
-    case 'missing_start':
-      return 'Please enter a start time.';
-    case 'past_date':
-      return 'This date is in the past — please verify.';
-    case 'past_time':
-      return 'This time has already passed today — please verify.';
-    case 'end_before_start':
-      return 'End time must be after start time.';
-    case 'differs_from_conversation':
-      return 'Differs from what was spoken in the conversation — please double-check.';
-  }
+function describeProblemForLocale(problem: ScheduleProblem, locale: string): string {
+  const dict: Record<string, Record<ScheduleProblem['code'], string>> = {
+    'en-US': {
+      missing_date: 'Please select an appointment date.',
+      missing_start: 'Please enter a start time.',
+      past_date: 'This date is in the past — please verify.',
+      past_time: 'This time has already passed today — please verify.',
+      end_before_start: 'End time must be after start time.',
+      differs_from_conversation: 'Differs from what was spoken in the conversation — please double-check.',
+    },
+    'cmn-Hans-CN': {
+      missing_date: '请选择预约日期。',
+      missing_start: '请输入开始时间。',
+      past_date: '该日期已过去，请确认。',
+      past_time: '今天该时间已过，请确认。',
+      end_before_start: '结束时间必须晚于开始时间。',
+      differs_from_conversation: '与通话中提到的时间不一致，请再次确认。',
+    },
+    'yue-Hant-HK': {
+      missing_date: '請揀選預約日期。',
+      missing_start: '請輸入開始時間。',
+      past_date: '呢個日期已經過咗，請確認。',
+      past_time: '今日呢個時間已經過咗，請確認。',
+      end_before_start: '結束時間必須遲過開始時間。',
+      differs_from_conversation: '同通話入面講嘅時間唔同，請再確認一次。',
+    },
+    'ko-KR': {
+      missing_date: '예약 날짜를 선택해 주세요.',
+      missing_start: '시작 시간을 입력해 주세요.',
+      past_date: '이미 지난 날짜입니다. 다시 확인해 주세요.',
+      past_time: '오늘 이미 지난 시간입니다. 다시 확인해 주세요.',
+      end_before_start: '종료 시간은 시작 시간 이후여야 합니다.',
+      differs_from_conversation: '통화에서 언급된 내용과 다릅니다. 다시 확인해 주세요.',
+    },
+    'fr-FR': {
+      missing_date: 'Veuillez sélectionner une date de rendez-vous.',
+      missing_start: 'Veuillez saisir une heure de début.',
+      past_date: 'Cette date est déjà passée — veuillez vérifier.',
+      past_time: 'Cette heure est déjà passée aujourd’hui — veuillez vérifier.',
+      end_before_start: 'L’heure de fin doit être postérieure à l’heure de début.',
+      differs_from_conversation: 'Diffère de ce qui a été dit pendant l’appel — veuillez vérifier.',
+    },
+  };
+  return (dict[locale] ?? dict['en-US'])[problem.code];
 }
 
-function describeIssueEn(item: AppointmentIssue): string {
+function describeIssueForLocale(item: AppointmentIssue, locale: string): string {
   const value = item.value ?? '';
+  const said = item.said ?? '';
+  if (locale === 'cmn-Hans-CN') {
+    switch (item.code) {
+      case 'weekday_mismatch':
+        return `${value} 的星期与通话中的“${said}”不一致，请确认并选择日期。`;
+      case 'date_mismatch':
+        return `提取的日期（${value}）与通话中的“${said}”不一致，请确认并选择日期。`;
+      case 'past_date':
+        return `提取的日期（${value}）已过去，请确认并重新选择日期。`;
+      case 'not_in_conversation':
+        return item.field === 'date'
+          ? '通话中未提及具体日期，已留空，请确认并输入日期。'
+          : '通话中未提及具体时间，已留空，请确认并输入时间。';
+      case 'unclear_time':
+        return `无法从“${said}”确定具体时刻，请确认并输入时间。`;
+      case 'time_mismatch':
+        return `提取的时间（${value}）与通话中的“${said}”不一致，请确认并输入时间。`;
+      case 'end_before_start':
+        return `提取的结束时间（${value}）早于开始时间，已留空。`;
+    }
+  }
+  if (locale === 'yue-Hant-HK') {
+    switch (item.code) {
+      case 'weekday_mismatch':
+        return `${value} 嘅星期同通話入面講嘅「${said}」唔夾，請確認並揀選日期。`;
+      case 'date_mismatch':
+        return `擷取嘅日期（${value}）同通話入面講嘅「${said}」唔夾，請確認並揀選日期。`;
+      case 'past_date':
+        return `擷取嘅日期（${value}）已經過咗，請確認並重新揀選日期。`;
+      case 'not_in_conversation':
+        return item.field === 'date'
+          ? '通話入面未提到確實日期，已留空，請確認並輸入日期。'
+          : '通話入面未提到確實時間，已留空，請確認並輸入時間。';
+      case 'unclear_time':
+        return `未能由「${said}」判斷確實時間，請確認並輸入時間。`;
+      case 'time_mismatch':
+        return `擷取嘅時間（${value}）同通話入面講嘅「${said}」唔夾，請確認並輸入時間。`;
+      case 'end_before_start':
+        return `擷取嘅結束時間（${value}）早過開始時間，已留空。`;
+    }
+  }
+  if (locale === 'ko-KR') {
+    switch (item.code) {
+      case 'weekday_mismatch':
+        return `${value}의 요일이 통화 내용("${said}")과 일치하지 않습니다. 날짜를 확인해 주세요.`;
+      case 'date_mismatch':
+        return `추출된 날짜(${value})가 통화 내용("${said}")과 일치하지 않습니다. 날짜를 확인해 주세요.`;
+      case 'past_date':
+        return `추출된 날짜(${value})가 과거입니다. 날짜를 다시 선택해 주세요.`;
+      case 'not_in_conversation':
+        return item.field === 'date'
+          ? '통화에서 구체적인 날짜가 언급되지 않아 비워 두었습니다. 날짜를 입력해 주세요.'
+          : '통화에서 구체적인 시간이 언급되지 않아 비워 두었습니다. 시간을 입력해 주세요.';
+      case 'unclear_time':
+        return `"${said}"에서 정확한 시간을 특정할 수 없습니다. 시간을 확인해 입력해 주세요.`;
+      case 'time_mismatch':
+        return `추출된 시간(${value})이 통화 내용("${said}")과 다릅니다. 시간을 확인해 주세요.`;
+      case 'end_before_start':
+        return `추출된 종료 시간(${value})이 시작 시간보다 빨라 비워 두었습니다.`;
+    }
+  }
+  if (locale === 'fr-FR') {
+    switch (item.code) {
+      case 'weekday_mismatch':
+        return `Le jour de ${value} ne correspond pas à « ${said} » dans l’appel. Veuillez vérifier la date.`;
+      case 'date_mismatch':
+        return `La date extraite (${value}) ne correspond pas à « ${said} ». Veuillez vérifier la date.`;
+      case 'past_date':
+        return `La date extraite (${value}) est dans le passé. Veuillez sélectionner la date.`;
+      case 'not_in_conversation':
+        return item.field === 'date'
+          ? 'Aucune date précise n’a été mentionnée pendant l’appel. Veuillez saisir la date.'
+          : 'Aucune heure précise n’a été mentionnée pendant l’appel. Veuillez saisir l’heure.';
+      case 'unclear_time':
+        return `Impossible de déterminer une heure exacte à partir de « ${said} ». Veuillez saisir l’heure.`;
+      case 'time_mismatch':
+        return `L’heure extraite (${value}) ne correspond pas à « ${said} ». Veuillez vérifier l’heure.`;
+      case 'end_before_start':
+        return `L’heure de fin extraite (${value}) était antérieure au début et a été effacée.`;
+    }
+  }
   switch (item.code) {
     case 'weekday_mismatch':
-      return `The weekday of ${value} did not match "${item.said ?? ''}" in the call. Please confirm and select the date.`;
+      return `The weekday of ${value} did not match "${said}" in the call. Please confirm and select the date.`;
     case 'date_mismatch':
-      return `Extracted date (${value}) did not match "${item.said ?? ''}" in the call. Please confirm and select the date.`;
+      return `Extracted date (${value}) did not match "${said}" in the call. Please confirm and select the date.`;
     case 'past_date':
       return `Extracted date (${value}) is in the past. Please confirm and select the date.`;
     case 'not_in_conversation':
@@ -117,9 +230,9 @@ function describeIssueEn(item: AppointmentIssue): string {
         ? 'No specific date was mentioned in the call, so it was left blank. Please confirm and enter the date.'
         : 'No specific time was mentioned in the call, so it was left blank. Please confirm and enter the time.';
     case 'unclear_time':
-      return `Could not determine an exact time from "${item.said ?? ''}". Please confirm and enter the time.`;
+      return `Could not determine an exact time from "${said}". Please confirm and enter the time.`;
     case 'time_mismatch':
-      return `Extracted time (${value}) did not match "${item.said ?? ''}" in the call. Please confirm and enter the time.`;
+      return `Extracted time (${value}) did not match "${said}" in the call. Please confirm and enter the time.`;
     case 'end_before_start':
       return `Extracted end time (${value}) was earlier than the start time, so it was left blank.`;
   }
@@ -131,8 +244,9 @@ function describeIssueEn(item: AppointmentIssue): string {
  * 日時がそろわない・矛盾している間はカレンダーへ進めない。保存するのはGoogleカレンダーの画面で、本人が押したとき。
  */
 export function AppointmentReviewCard({ appointment, source }: AppointmentReviewCardProps) {
-  const { userLanguage } = useUserLanguage();
+  const { userLanguage, userLocale } = useUserLanguage();
   const isEn = userLanguage === 'en';
+  const sharedCopy = getSharedUiCopy(userLocale);
   const isMobileFrame = useIsMobileFrame();
   const [draft, setDraft] = useState(appointment);
   // 過ぎた日時の判定に使う。カードを開いた時刻で十分で、表示のたびに変わらない値にする。
@@ -181,33 +295,35 @@ export function AppointmentReviewCard({ appointment, source }: AppointmentReview
     }
   };
 
+  const intlDateLocale =
+    userLocale === 'cmn-Hans-CN'
+      ? 'zh-CN'
+      : userLocale === 'yue-Hant-HK'
+      ? 'zh-HK'
+      : userLocale;
+
   return (
     <div className="space-y-5 rounded-xl border border-line bg-surface p-4">
       {source.kind === 'ai' && source.model === MOCK_AI_MODEL ? (
         <p className="text-[14px] font-bold leading-relaxed text-caution">
-          {isEn
-            ? 'Scripted mock draft for development testing (not live AI).'
-            : '開発用のモックが台本から作った下書きです（AIではありません）。「AIの読み取り」の印は、画面の確認のために付けています。'}
+          {sharedCopy.calMockNotice}
         </p>
       ) : source.kind === 'ai' ? (
         <p className="text-[14px] leading-relaxed text-ink-2">
-          {isEn
-            ? `Draft extracted by Gemini (${source.model}). Fields marked "AI Extracted" were pre-filled from the call — please review before adding to your calendar.`
-            : `Geminiが通話内容から読み取った下書きです（${source.model}）。「AIの読み取り」と付いた項目はAIが入れた値です。正しいか確かめてから追加してください。`}
+          {sharedCopy.calAiNotice(source.model)}
         </p>
       ) : (
         <p className="text-[14px] leading-relaxed text-ink-2">
-          {isEn
-            ? 'Manual calendar entry (AI was not used).'
-            : `あなたが入力する予定です。AIは使っていません。${
-                appointment.location
-                  ? '予定の名前と場所には、発信のときの入力を入れています。'
-                  : '予定の名前には、発信のときの用件を入れています。'
-              }`}
+          {sharedCopy.calManualNotice(Boolean(appointment.location))}
         </p>
       )}
 
-      <Field label={isEn ? 'Event Title' : '予定の名前'} fromAi={fromAi('title')} isEn={isEn}>
+      <Field
+        label={sharedCopy.calEventTitleLabel}
+        fromAi={fromAi('title')}
+        requiredBadgeLabel={sharedCopy.calRequiredBadge}
+        aiExtractedBadgeLabel={sharedCopy.calAiExtractedBadge}
+      >
         <input
           value={draft.title}
           onChange={(event) => update({ title: event.target.value })}
@@ -217,7 +333,13 @@ export function AppointmentReviewCard({ appointment, source }: AppointmentReview
 
       <div className={cx('grid gap-5', !isMobileFrame && 'sm:grid-cols-2 sm:items-start')}>
         <div className="min-w-0 space-y-2">
-          <Field label={isEn ? 'Date' : '日付'} needsCheck={!draft.date} fromAi={fromAi('date')} isEn={isEn}>
+          <Field
+            label={sharedCopy.calDateLabel}
+            needsCheck={!draft.date}
+            fromAi={fromAi('date')}
+            requiredBadgeLabel={sharedCopy.calRequiredBadge}
+            aiExtractedBadgeLabel={sharedCopy.calAiExtractedBadge}
+          >
             <input
               type="date"
               value={draft.date ?? ''}
@@ -230,35 +352,33 @@ export function AppointmentReviewCard({ appointment, source }: AppointmentReview
           <div id="appointment-date-notes" className="space-y-1">
             {draft.date && isValidDate(draft.date) && (
               <p className="text-[14px] font-bold text-ink tabular-nums">
-                {isEn
-                  ? new Date(`${draft.date}T00:00:00+09:00`).toLocaleDateString('en-US', {
+                {userLocale === 'ja-JP'
+                  ? formatDateJa(draft.date)
+                  : new Date(`${draft.date}T00:00:00+09:00`).toLocaleDateString(intlDateLocale, {
                       weekday: 'short',
                       year: 'numeric',
                       month: 'short',
                       day: 'numeric',
                       timeZone: 'Asia/Tokyo',
-                    })
-                  : formatDateJa(draft.date)}
+                    })}
               </p>
             )}
             {draft.spoken?.date && (
-              <Note tone="info">
-                {isEn ? `Spoken in call: "${draft.spoken.date}"` : `会話での言い方：「${draft.spoken.date}」`}
-              </Note>
+              <Note tone="info">{sharedCopy.calSpokenInCall(draft.spoken.date)}</Note>
             )}
             {dateNotes.issues.map((item) => (
               <Note key={item.code} tone="caution">
-                {isEn ? describeIssueEn(item) : describeIssue(item)}
+                {isEn ? describeIssueForLocale(item, userLocale) : describeIssue(item)}
               </Note>
             ))}
             {dateNotes.blocking.map((problem) => (
               <Note key={problem.code} tone="danger">
-                {isEn ? describeProblemEn(problem) : problem.message}
+                {isEn ? describeProblemForLocale(problem, userLocale) : problem.message}
               </Note>
             ))}
             {dateNotes.warnings.map((problem) => (
               <Note key={problem.code} tone="caution">
-                {isEn ? describeProblemEn(problem) : problem.message}
+                {isEn ? describeProblemForLocale(problem, userLocale) : problem.message}
               </Note>
             ))}
           </div>
@@ -267,10 +387,11 @@ export function AppointmentReviewCard({ appointment, source }: AppointmentReview
         <div className="min-w-0 space-y-2">
           <div className="grid grid-cols-2 items-end gap-3">
             <Field
-              label={isEn ? 'Start' : '開始'}
+              label={sharedCopy.calStartLabel}
               needsCheck={!draft.startTime}
               fromAi={fromAi('startTime')}
-              isEn={isEn}
+              requiredBadgeLabel={sharedCopy.calRequiredBadge}
+              aiExtractedBadgeLabel={sharedCopy.calAiExtractedBadge}
             >
               <input
                 type="time"
@@ -281,7 +402,12 @@ export function AppointmentReviewCard({ appointment, source }: AppointmentReview
                 className={INPUT_CLASS}
               />
             </Field>
-            <Field label={isEn ? 'End (Optional)' : '終了（任意）'} fromAi={fromAi('endTime')} isEn={isEn}>
+            <Field
+              label={sharedCopy.calEndLabel}
+              fromAi={fromAi('endTime')}
+              requiredBadgeLabel={sharedCopy.calRequiredBadge}
+              aiExtractedBadgeLabel={sharedCopy.calAiExtractedBadge}
+            >
               <input
                 type="time"
                 value={draft.endTime ?? ''}
@@ -294,23 +420,21 @@ export function AppointmentReviewCard({ appointment, source }: AppointmentReview
           </div>
           <div id="appointment-time-notes" className="space-y-1">
             {draft.spoken?.time && (
-              <Note tone="info">
-                {isEn ? `Spoken in call: "${draft.spoken.time}"` : `会話での言い方：「${draft.spoken.time}」`}
-              </Note>
+              <Note tone="info">{sharedCopy.calSpokenInCall(draft.spoken.time)}</Note>
             )}
             {timeNotes.issues.map((item) => (
               <Note key={`${item.field}-${item.code}`} tone="caution">
-                {isEn ? describeIssueEn(item) : describeIssue(item)}
+                {isEn ? describeIssueForLocale(item, userLocale) : describeIssue(item)}
               </Note>
             ))}
             {timeNotes.blocking.map((problem) => (
               <Note key={`${problem.field}-${problem.code}`} tone="danger">
-                {isEn ? describeProblemEn(problem) : problem.message}
+                {isEn ? describeProblemForLocale(problem, userLocale) : problem.message}
               </Note>
             ))}
             {timeNotes.warnings.map((problem) => (
               <Note key={`${problem.field}-${problem.code}`} tone="caution">
-                {isEn ? describeProblemEn(problem) : problem.message}
+                {isEn ? describeProblemForLocale(problem, userLocale) : problem.message}
               </Note>
             ))}
           </div>
@@ -318,18 +442,28 @@ export function AppointmentReviewCard({ appointment, source }: AppointmentReview
       </div>
 
       <div className="space-y-3">
-        <Field label={isEn ? 'Clinic / Location' : '場所（施設名など）'} fromAi={fromAi('location')} isEn={isEn}>
+        <Field
+          label={sharedCopy.calLocationLabel}
+          fromAi={fromAi('location')}
+          requiredBadgeLabel={sharedCopy.calRequiredBadge}
+          aiExtractedBadgeLabel={sharedCopy.calAiExtractedBadge}
+        >
           <input
             value={draft.location}
             onChange={(event) => update({ location: event.target.value })}
             className={INPUT_CLASS}
           />
         </Field>
-        <Field label={isEn ? 'Address (Optional)' : '住所（任意）'} fromAi={fromAi('address')} isEn={isEn}>
+        <Field
+          label={sharedCopy.calAddressLabel}
+          fromAi={fromAi('address')}
+          requiredBadgeLabel={sharedCopy.calRequiredBadge}
+          aiExtractedBadgeLabel={sharedCopy.calAiExtractedBadge}
+        >
           <input
             value={address}
             onChange={(event) => update({ address: event.target.value })}
-            placeholder={isEn ? 'Address mentioned during the call' : '会話で話された住所だけが入ります'}
+            placeholder={sharedCopy.calAddressPlaceholder}
             className={INPUT_CLASS}
           />
         </Field>
@@ -344,7 +478,7 @@ export function AppointmentReviewCard({ appointment, source }: AppointmentReview
               >
                 <MapPin className="mt-0.5 size-4 shrink-0" aria-hidden />
                 <span className="min-w-0 [overflow-wrap:anywhere]">
-                  {isEn ? `Search "${place}" on Google Maps` : `Googleマップで「${place}」を検索`}
+                  {sharedCopy.calSearchMaps(place)}
                 </span>
               </a>
               {directionsUrl && (
@@ -355,22 +489,21 @@ export function AppointmentReviewCard({ appointment, source }: AppointmentReview
                   className="inline-flex min-h-11 max-w-full items-start gap-1.5 py-2.5 font-bold text-voice-strong underline underline-offset-2"
                 >
                   <Navigation className="mt-0.5 size-4 shrink-0" aria-hidden />
-                  <span className="min-w-0">
-                    {isEn ? 'Open Directions to This Location' : 'この場所への経路案内を開く'}
-                  </span>
+                  <span className="min-w-0">{sharedCopy.calOpenDirections}</span>
                 </a>
               )}
             </div>
-            <p>
-              {isEn
-                ? 'Please verify the destination on Google Maps before heading out.'
-                : '検索結果が目的の場所か確かめてください。施設や住所は自動では決めません。'}
-            </p>
+            <p>{sharedCopy.calVerifyMapsHint}</p>
           </div>
         )}
       </div>
 
-      <Field label={isEn ? 'Notes (Items to bring)' : 'メモ（持ち物など）'} fromAi={fromAi('details')} isEn={isEn}>
+      <Field
+        label={sharedCopy.calNotesLabel}
+        fromAi={fromAi('details')}
+        requiredBadgeLabel={sharedCopy.calRequiredBadge}
+        aiExtractedBadgeLabel={sharedCopy.calAiExtractedBadge}
+      >
         <textarea
           value={draft.details}
           onChange={(event) => update({ details: event.target.value })}
@@ -388,8 +521,8 @@ export function AppointmentReviewCard({ appointment, source }: AppointmentReview
           className={buttonClass('primary', 'lg', 'w-full px-4')}
         >
           <CalendarPlus className="size-5 shrink-0" aria-hidden />
-          {isEn ? (
-            <span>Add to Google Calendar</span>
+          {sharedCopy.calAddBtnSingle ? (
+            <span>{sharedCopy.calAddBtnSingle}</span>
           ) : (
             <span className="min-w-0 text-left">
               <span className="whitespace-nowrap">Google カレンダー</span>
@@ -399,20 +532,14 @@ export function AppointmentReviewCard({ appointment, source }: AppointmentReview
         </button>
         <div id="appointment-calendar-status" className="text-[13px] leading-relaxed text-ink-2">
           {ready ? (
-            <p>
-              {isEn
-                ? 'Opens Google Calendar in a new tab so you can review and save the event.'
-                : 'Googleカレンダーの作成画面が開きます。保存はその画面で行います。'}
-            </p>
+            <p>{sharedCopy.calReadyHint}</p>
           ) : (
             <>
-              <p className="font-bold text-ink">
-                {isEn ? 'Please complete the following before adding:' : '追加する前に、次を直してください。'}
-              </p>
+              <p className="font-bold text-ink">{sharedCopy.calFixHeading}</p>
               <ul className="list-disc space-y-0.5 pl-5">
                 {check.blocking.map((problem) => (
                   <li key={`${problem.field}-${problem.code}`}>
-                    {isEn ? describeProblemEn(problem) : problem.message}
+                    {isEn ? describeProblemForLocale(problem, userLocale) : problem.message}
                   </li>
                 ))}
               </ul>
@@ -427,13 +554,7 @@ export function AppointmentReviewCard({ appointment, source }: AppointmentReview
         >
           <CalendarDays className="mt-0.5 size-4 shrink-0" aria-hidden />
           <span className="min-w-0">
-            {isEn
-              ? draft.date
-                ? 'View this day in Google Calendar'
-                : 'Open Google Calendar'
-              : draft.date
-              ? 'この日の予定をGoogleカレンダーで見る'
-              : 'Googleカレンダーで予定を見る'}
+            {draft.date ? sharedCopy.calViewDay : sharedCopy.calOpenCalendar}
           </span>
         </a>
       </div>

@@ -6,6 +6,9 @@ const RequestSchema = z.object({
   text: z.string().trim().min(1).max(500),
   field: z.enum(['symptoms', 'intent', 'consult_memo']).default('symptoms'),
   userLanguage: z.enum(['ja', 'en']).default('ja'),
+  userLocale: z
+    .enum(['ja-JP', 'en-US', 'cmn-Hans-CN', 'yue-Hant-HK', 'ko-KR', 'fr-FR'])
+    .optional(),
   departmentLabel: z.string().max(60).optional(),
   preferredSlots: z.array(z.string().max(80)).max(3).optional(),
 });

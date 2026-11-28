@@ -26,10 +26,9 @@ import { CareAiModeBadge } from '@/components/CareAiModeBadge';
 import { ConsultationSummaryCard } from '@/components/ConsultationSummaryCard';
 import { CustomPhrasesSection, useCareCustomPhrases } from '@/components/CustomPhrases';
 import { DemoDataNotice } from '@/components/DemoDataNotice';
-import { LanguageSelector } from '@/components/LanguageSelector';
 import { LocalStorageBadge } from '@/components/LocalStorageBadge';
 import { QuickPhraseRail } from '@/components/QuickPhraseRail';
-import { Notice, actionCueClass, buttonClass, cx } from '@/components/ui';
+import { Notice, actionCueClass, buttonClass, cx, spotlightCardClass } from '@/components/ui';
 import { useUserLanguage } from '@/contexts/UserLanguageContext';
 import type { AiMeta } from '@/lib/aiMeta';
 import { MAX_PATIENT_TEXT_LENGTH } from '@/lib/callProtocol';
@@ -55,7 +54,6 @@ import {
 } from '@/lib/careStorage';
 import { SANDBOX_CLINIC } from '@/lib/careTypes';
 import type {
-  ConsultLanguagePair,
   ConsultationSummary,
   ConsultationTurn,
   DoctorLanguage,
@@ -64,6 +62,7 @@ import type {
 } from '@/lib/careTypes';
 import { commitPendingCustomPhrase } from '@/lib/customPhrases';
 import { requestDraftPolish } from '@/lib/draftPolish';
+import { triggerHaptic } from '@/lib/haptics';
 import {
   HOME_HUB_RESET_HREF,
   consumePendingConsultHandoff,
@@ -75,41 +74,206 @@ import {
 } from '@/lib/homeReset';
 import {
   CARE_EXAMPLES,
-  CONSULT_LANGUAGE_PAIR_OPTIONS,
-  CONSULT_QUICK_PHRASES,
+  CARE_EXAMPLES_5,
+  getLocalePreset,
 } from '@/lib/i18n';
 import type { ConsultQuickPhraseItem } from '@/lib/i18n';
+import {
+  getConsultQuickPhrases6,
+  getConsultUiCopy,
+} from '@/lib/multilingual6Copy';
+import type { SupportedLocale } from '@/lib/userLanguage';
 
 type ConsultPhase = 'setup' | 'active' | 'summarizing' | 'summary';
 
 function buildLocalInitialDoctorTurn(
   userLanguage: 'ja' | 'en',
   doctorLanguage: DoctorLanguage,
+  userLocale: SupportedLocale,
 ): { doctorJa: string; doctorEn: string; suggestions: SuggestionItem[]; ai: AiMeta } {
   const isOverseasEnDoctor = doctorLanguage === 'en';
+  const doctorJa = '本日はどのような症状でしょうか？いつ頃から始まり、熱は測りましたか？';
+
+  if (isOverseasEnDoctor) {
+    const overseasDoctorByLocale: Record<
+      string,
+      { doctorText: string; replies: [string, string, string] }
+    > = {
+      'cmn-Hans-CN': {
+        doctorText: '请问今天哪里不舒服？症状从什么时候开始的，量过体温了吗？',
+        replies: [
+          '昨晚开始嗓子疼，今早发烧38.0度。',
+          '症状从2〜3天前开始，伴有轻微乏力。',
+          '今早开始疼痛，但还没有量体温。',
+        ],
+      },
+      'yue-Hant-HK': {
+        doctorText: '請問今日邊度唔舒服？幾時開始有症狀，有無探過熱？',
+        replies: [
+          '尋晚開始喉嚨痛，今朝探熱有38.0度發燒。',
+          '2至3日前開始有症狀，有少少攰。',
+          '今朝開始痛，不過仲未探熱。',
+        ],
+      },
+      'ko-KR': {
+        doctorText: '오늘은 어떤 증상으로 오셨나요? 언제부터 시작되었고 열은 재보셨나요?',
+        replies: [
+          '어젯밤부터 목이 아프고 오늘 아침 38.0도 열이 있었습니다.',
+          '2~3일 전부터 증상이 시작되었고 약간 몸살 기운이 있습니다.',
+          '오늘 아침부터 아프기 시작했고 아직 체온은 재지 못했습니다.',
+        ],
+      },
+      'fr-FR': {
+        doctorText:
+          'Quels sont vos symptômes aujourd’hui ? Quand ont-ils commencé et avez-vous pris votre température ?',
+        replies: [
+          'J’ai mal à la gorge depuis hier soir et j’avais 38,0 °C de fièvre ce matin.',
+          'Les symptômes ont commencé il y a 2 ou 3 jours avec une légère fatigue.',
+          'La douleur a commencé ce matin, mais je n’ai pas encore pris ma température.',
+        ],
+      },
+    };
+    const localized = overseasDoctorByLocale[userLocale];
+    return {
+      doctorJa,
+      doctorEn:
+        localized?.doctorText ??
+        'What brings you in today? When did your symptoms start, and have you checked your temperature?',
+      suggestions: [
+        {
+          text:
+            localized?.replies[0] ??
+            'My throat has hurt since last night, and I had a 38.0°C fever this morning.',
+          displayText: '昨日の夜から喉の痛みがあり、今朝は38.0度の熱がありました。',
+          tag: '昨夜・発熱あり',
+        },
+        {
+          text:
+            localized?.replies[1] ??
+            'My symptoms started 2 to 3 days ago with mild fatigue.',
+          displayText: '2〜3日前から痛みがあり、少しだるさもあります。',
+          tag: '数日前から',
+        },
+        {
+          text:
+            localized?.replies[2] ??
+            'The pain started this morning, and I have not measured my temperature yet.',
+          displayText: '今朝から痛みが出ましたが、熱はまだ測れていません。',
+          tag: '今朝・未検温',
+        },
+      ],
+      ai: { source: 'fallback', reason: 'not_configured' },
+    };
+  }
+
+  if (userLocale === 'cmn-Hans-CN') {
+    return {
+      doctorJa,
+      doctorEn: '请问今天哪里不舒服？症状从什么时候开始的，量过体温了吗？',
+      suggestions: [
+        {
+          text: '昨日の夜から喉の痛みがあり、今朝は38.0度の熱がありました。',
+          displayText: '昨晚开始嗓子疼，今早量体温发烧38.0度。',
+          tag: '昨晚起发烧',
+        },
+        {
+          text: '3日前から症状が続いており、微熱とだるさがあります。',
+          displayText: '症状从3天前开始，有低烧和乏力感。',
+          tag: '3天前开始',
+        },
+        {
+          text: '痛みは今朝からですが、まだ体温は測れていません。',
+          displayText: '今早开始疼痛，但还没有量体温。',
+          tag: '尚未量体温',
+        },
+      ],
+      ai: { source: 'fallback', reason: 'not_configured' },
+    };
+  }
+
+  if (userLocale === 'yue-Hant-HK') {
+    return {
+      doctorJa,
+      doctorEn: '請問今日邊度唔舒服？幾時開始有症狀，有無探過熱？',
+      suggestions: [
+        {
+          text: '昨日の夜から喉の痛みがあり、今朝は38.0度の熱がありました。',
+          displayText: '尋晚開始喉嚨痛，今朝探熱有38.0度發燒。',
+          tag: '尋晚起發燒',
+        },
+        {
+          text: '3日前から症状が続いており、微熱とだるさがあります。',
+          displayText: '3日前開始唔舒服，有少少低燒同周身攰。',
+          tag: '3日前開始',
+        },
+        {
+          text: '痛みは今朝からですが、まだ体温は測れていません。',
+          displayText: '今朝開始痛，不過仲未探熱。',
+          tag: '未探熱',
+        },
+      ],
+      ai: { source: 'fallback', reason: 'not_configured' },
+    };
+  }
+
+  if (userLocale === 'ko-KR') {
+    return {
+      doctorJa,
+      doctorEn: '오늘은 어떤 증상으로 오셨나요? 언제부터 시작되었고 열은 재보셨나요?',
+      suggestions: [
+        {
+          text: '昨日の夜から喉の痛みがあり、今朝は38.0度の熱がありました。',
+          displayText: '어젯밤부터 목이 아프고 오늘 아침 38.0도 열이 있었습니다.',
+          tag: '어젯밤 발열',
+        },
+        {
+          text: '3日前から症状が続いており、微熱とだるさがあります。',
+          displayText: '3일 전부터 증상이 시작되었고 미열과 몸살 기운이 있습니다.',
+          tag: '3일 전부터',
+        },
+        {
+          text: '痛みは今朝からですが、まだ体温は測れていません。',
+          displayText: '오늘 아침부터 아프기 시작했고 아직 체온은 재지 못했습니다.',
+          tag: '체온 미측정',
+        },
+      ],
+      ai: { source: 'fallback', reason: 'not_configured' },
+    };
+  }
+
+  if (userLocale === 'fr-FR') {
+    return {
+      doctorJa,
+      doctorEn:
+        'Quels sont vos symptômes aujourd’hui ? Quand ont-ils commencé et avez-vous pris votre température ?',
+      suggestions: [
+        {
+          text: '昨日の夜から喉の痛みがあり、今朝は38.0度の熱がありました。',
+          displayText: 'J’ai mal à la gorge depuis hier soir et 38,0 °C de fièvre ce matin.',
+          tag: 'Hier soir · Fièvre',
+        },
+        {
+          text: '3日前から症状が続いており、微熱とだるさがあります。',
+          displayText: 'Les symptômes ont commencé il y a 3 jours avec fatigue et légère fièvre.',
+          tag: 'Depuis 3 jours',
+        },
+        {
+          text: '痛みは今朝からですが、まだ体温は測れていません。',
+          displayText:
+            'La douleur a commencé ce matin, mais je n’ai pas encore pris ma température.',
+          tag: 'Sans thermomètre',
+        },
+      ],
+      ai: { source: 'fallback', reason: 'not_configured' },
+    };
+  }
+
   return {
-    doctorJa: '本日はどのような症状でしょうか？いつ頃から始まり、熱は測りましたか？',
+    doctorJa,
     doctorEn:
       'What brings you in today? When did your symptoms start, and have you checked your temperature?',
-    suggestions: isOverseasEnDoctor
-      ? [
-          {
-            text: 'My throat has hurt since last night, and I had a 38.0°C fever this morning.',
-            displayText: '昨日の夜から喉の痛みがあり、今朝は38.0度の熱がありました。',
-            tag: '昨夜・発熱あり',
-          },
-          {
-            text: 'My symptoms started 2 to 3 days ago with mild fatigue.',
-            displayText: '2〜3日前から痛みがあり、少しだるさもあります。',
-            tag: '数日前から',
-          },
-          {
-            text: 'The pain started this morning, and I have not measured my temperature yet.',
-            displayText: '今朝から痛みが出ましたが、熱はまだ測れていません。',
-            tag: '今朝・未検温',
-          },
-        ]
-      : userLanguage === 'en'
+    suggestions:
+      userLanguage === 'en'
         ? [
             {
               text: '昨日の夜から喉の痛みがあり、今朝は38.0度の熱がありました。',
@@ -181,18 +345,17 @@ export default function FaceToFaceConsultPage() {
 }
 
 function FaceToFaceConsultContent() {
-  const { userLanguage, setUserLanguage } = useUserLanguage();
-  const isEn = userLanguage === 'en';
-  const [overseasDoctorEn, setOverseasDoctorEn] = useState(false);
+  const { userLanguage: contextUserLanguage, userLocale } = useUserLanguage();
+  const localePreset = getLocalePreset(userLocale);
+  const [overseasDoctorMode, setOverseasDoctorMode] = useState(false);
 
-  // アプリ言語選択と自動連動しつつ、海外受診（患者:日本語 ⇄ 医師:English）も選択可能
-  const languagePair: ConsultLanguagePair = isEn
-    ? 'en_ja'
-    : overseasDoctorEn
-    ? 'ja_en'
-    : 'ja_ja';
-  const doctorLanguage: DoctorLanguage = languagePair === 'ja_en' ? 'en' : 'ja';
-  const isOverseasEnDoctor = doctorLanguage === 'en';
+  // 海外受診モード（患者: 日本語 ⇄ 医師: [選択言語]）は選択言語が日本語以外のとき表示・有効化
+  const isOverseasEnDoctor = userLocale !== 'ja-JP' && overseasDoctorMode;
+  const effectiveUiLocale: SupportedLocale = isOverseasEnDoctor ? 'ja-JP' : userLocale;
+  const consultCopy = getConsultUiCopy(effectiveUiLocale);
+  const userLanguage: 'ja' | 'en' = isOverseasEnDoctor ? 'ja' : contextUserLanguage;
+  const isEn = userLanguage === 'en';
+  const doctorLanguage: DoctorLanguage = isOverseasEnDoctor ? 'en' : 'ja';
 
   // トップ画面の履歴セクションから引き継ぎ指定で遷移してきた場合は初期レンダーで反映して準備 Step 2 へ進める
   const [initialHandoff] = useState(() => consumePendingConsultHandoff());
@@ -253,7 +416,7 @@ function FaceToFaceConsultContent() {
   );
 
   const customPhrases = useCareCustomPhrases();
-  const standardQuickPhrases = CONSULT_QUICK_PHRASES[languagePair];
+  const standardQuickPhrases = getConsultQuickPhrases6(userLocale, isOverseasEnDoctor);
 
   const doctorSpeechRef = useRef<BrowserSpeechSession | null>(null);
   const patientSpeechRef = useRef<BrowserSpeechSession | null>(null);
@@ -290,20 +453,8 @@ function FaceToFaceConsultContent() {
     turns.length > 0 &&
     turns[turns.length - 1]?.speaker === 'patient';
 
-  const handleSelectLanguagePair = (pair: ConsultLanguagePair) => {
-    if (pair === 'ja_ja') {
-      setOverseasDoctorEn(false);
-      setUserLanguage('ja');
-    } else if (pair === 'en_ja') {
-      setOverseasDoctorEn(false);
-      setUserLanguage('en');
-    } else {
-      setOverseasDoctorEn(true);
-      setUserLanguage('ja');
-    }
-  };
-
   const handleApplyReservationHandoff = (record: SavedReservationRecord) => {
+    triggerHaptic('tap');
     const resolvedClinic =
       isEn && record.clinicNameEn ? record.clinicNameEn : record.clinicName;
     setClinicName(resolvedClinic);
@@ -316,8 +467,14 @@ function FaceToFaceConsultContent() {
   };
 
   const handleFillSample = () => {
-    setChiefComplaint(CARE_EXAMPLES[userLanguage].consultChiefComplaint);
-    setAllergyMemo(CARE_EXAMPLES[userLanguage].consultAllergyMemo);
+    triggerHaptic('tap');
+    if (isOverseasEnDoctor || userLocale === 'ja-JP' || userLocale === 'en-US') {
+      setChiefComplaint(CARE_EXAMPLES[userLanguage].consultChiefComplaint);
+      setAllergyMemo(CARE_EXAMPLES[userLanguage].consultAllergyMemo);
+      return;
+    }
+    setChiefComplaint(CARE_EXAMPLES_5[userLocale].symptoms);
+    setAllergyMemo(consultCopy.allergySampleText);
   };
 
   const handlePolishChiefComplaint = async () => {
@@ -328,6 +485,7 @@ function FaceToFaceConsultContent() {
         text: chiefComplaint,
         field: 'consult_memo',
         userLanguage,
+        userLocale: effectiveUiLocale,
       });
       if (polishedText) setChiefComplaint(polishedText);
     } finally {
@@ -339,18 +497,17 @@ function FaceToFaceConsultContent() {
     const parts: string[] = [];
     if (chiefComplaint.trim()) parts.push(chiefComplaint.trim());
     if (allergyMemo.trim()) {
-      parts.push(
-        isEn
-          ? `Allergies / Medications: ${allergyMemo.trim()}`
-          : `アレルギー・服用薬メモ：${allergyMemo.trim()}`,
-      );
+      parts.push(`${consultCopy.allergyNotePrefix}${allergyMemo.trim()}`);
     }
     return parts.join(isEn ? ' / ' : '。');
   };
 
   const speakDoctorTurn = (doctorJa: string, doctorEn: string) => {
     if (isOverseasEnDoctor) {
-      void speakCareText(doctorEn || doctorJa, { voice: 'male', lang: 'en-US' });
+      void speakCareText(doctorEn || doctorJa, {
+        voice: 'male',
+        lang: localePreset.code,
+      });
     } else {
       void speakCareText(doctorJa, { voice: 'male', lang: 'ja-JP' });
     }
@@ -358,7 +515,10 @@ function FaceToFaceConsultContent() {
 
   const speakPatientToDoctor = (japaneseText: string, englishText?: string) => {
     if (isOverseasEnDoctor) {
-      void speakCareText(englishText || japaneseText, { voice: 'female', lang: 'en-US' });
+      void speakCareText(englishText || japaneseText, {
+        voice: 'female',
+        lang: localePreset.code,
+      });
     } else {
       void speakCareText(japaneseText, { voice: 'female', lang: 'ja-JP' });
     }
@@ -366,8 +526,9 @@ function FaceToFaceConsultContent() {
 
   const handleStartConsultation = async () => {
     if (isStartingConsult) return;
+    triggerHaptic('step');
     // テキストエリアに入力途中で未確定のまま残っているよく使う文があれば自動的にリストへ保存する
-    commitPendingCustomPhrase(userLanguage);
+    commitPendingCustomPhrase(userLanguage, effectiveUiLocale);
     setIsStartingConsult(true);
     setViewingSavedRecord(null);
     setSummary(null);
@@ -389,6 +550,7 @@ function FaceToFaceConsultContent() {
               text: combinedNote,
               history: [],
               userLanguage,
+              userLocale,
               doctorLanguage,
             }),
           });
@@ -416,7 +578,11 @@ function FaceToFaceConsultContent() {
       }
 
       // Step 2 開始直後に最初の医師の問いかけ＋3択回答候補を1ターン自動表示する
-      let initialDoctor = buildLocalInitialDoctorTurn(userLanguage, doctorLanguage);
+      let initialDoctor = buildLocalInitialDoctorTurn(
+        userLanguage,
+        doctorLanguage,
+        userLocale,
+      );
       try {
         const simRes = await fetch('/api/consult', {
           method: 'POST',
@@ -426,6 +592,7 @@ function FaceToFaceConsultContent() {
             chiefComplaint: combinedNote,
             history: initialTurns,
             userLanguage,
+            userLocale,
             doctorLanguage,
           }),
         });
@@ -484,6 +651,7 @@ function FaceToFaceConsultContent() {
           chiefComplaint: combinedNote,
           history: turns,
           userLanguage,
+          userLocale,
           doctorLanguage,
         }),
       });
@@ -508,11 +676,7 @@ function FaceToFaceConsultContent() {
       setIsSuggestionsOpen(false);
       speakDoctorTurn(data.doctorJa, data.doctorEn ?? data.doctorJa);
     } catch {
-      setErrorNotice(
-        isEn
-          ? 'Failed to advance doctor question. Please try again.'
-          : '医師の質問進行に失敗しました。もう一度お試しください。',
-      );
+      setErrorNotice(consultCopy.advanceError);
     } finally {
       setIsDoctorSimulating(false);
     }
@@ -536,6 +700,7 @@ function FaceToFaceConsultContent() {
           chiefComplaint: combinedNote,
           history: turns,
           userLanguage,
+          userLocale,
           doctorLanguage,
         }),
       });
@@ -587,7 +752,7 @@ function FaceToFaceConsultContent() {
     setDoctorLiveText('');
     setIsDoctorRecording(true);
     const session = startBrowserSpeechRecognition({
-      lang: isOverseasEnDoctor ? 'en-US' : 'ja-JP',
+      lang: isOverseasEnDoctor ? localePreset.sttBcp47 : 'ja-JP',
       onInterim: (interim) => setDoctorLiveText(interim),
       onFinal: (finalText) => {
         setDoctorLiveText('');
@@ -616,9 +781,10 @@ function FaceToFaceConsultContent() {
 
   /** 患者が3択回答ボタンをタップしたとき */
   const handleSelectSuggestion = (item: SuggestionItem) => {
+    triggerHaptic('confirm');
     setIsSuggestionsOpen(false);
     if (isOverseasEnDoctor) {
-      // ja_en モード：displayText が患者向け日本語、text が医師向け英語医療表現
+      // ja_en モード：displayText が患者向け日本語、text が医師向け外国語医療表現
       const jaText = item.displayText ?? item.text;
       const enText = item.text;
       const patientTurn: ConsultationTurn = {
@@ -677,6 +843,7 @@ function FaceToFaceConsultContent() {
             text: trimmed,
             history: turns,
             userLanguage,
+            userLocale,
             doctorLanguage,
           }),
         });
@@ -732,6 +899,7 @@ function FaceToFaceConsultContent() {
         text: raw,
         field: 'consult_memo',
         userLanguage,
+        userLocale: effectiveUiLocale,
       });
       setLastAiMeta(
         aiSource === 'gemini'
@@ -768,7 +936,7 @@ function FaceToFaceConsultContent() {
       return;
     }
 
-    // 異言語ペア（EN ⇄ JA または JA ⇄ EN）では医師側の言語へ翻訳して表示する
+    // 異言語ペア（6言語対応）では医師側の言語へ翻訳して表示する
     setIsSendingToDoctor(true);
     try {
       const res = await fetch('/api/consult', {
@@ -779,6 +947,7 @@ function FaceToFaceConsultContent() {
           text: raw,
           history: turns,
           userLanguage,
+          userLocale,
           doctorLanguage,
         }),
       });
@@ -828,16 +997,12 @@ function FaceToFaceConsultContent() {
       return;
     }
     if (!isBrowserSpeechRecognitionSupported()) {
-      setErrorNotice(
-        isEn
-          ? 'Voice input is not supported in this browser. Please type in the box below.'
-          : 'このブラウザでは音声認識が利用できません。テキスト入力欄をお使いください。',
-      );
+      setErrorNotice(consultCopy.voiceUnsupportedError);
       return;
     }
     setIsPatientRecording(true);
     const session = startBrowserSpeechRecognition({
-      lang: isEn ? 'en-US' : 'ja-JP',
+      lang: isOverseasEnDoctor ? 'ja-JP' : localePreset.sttBcp47,
       onInterim: (text) => setPatientInput(text),
       onFinal: (text) => setPatientInput(text),
       onError: () => setIsPatientRecording(false),
@@ -852,6 +1017,7 @@ function FaceToFaceConsultContent() {
 
   /** 診察終了：Gemini構造化要約＋再診日抽出＋localStorageのみ保存 */
   const handleEndConsultation = async () => {
+    triggerHaptic('step');
     stopCareSpeech();
     doctorSpeechRef.current?.abort();
     patientSpeechRef.current?.abort();
@@ -869,6 +1035,7 @@ function FaceToFaceConsultContent() {
           chiefComplaint: combinedNote,
           clinicName: resolvedClinicName,
           userLanguage,
+          userLocale,
           doctorLanguage,
         }),
       });
@@ -891,37 +1058,68 @@ function FaceToFaceConsultContent() {
       setSavedLocally(persisted);
     } catch {
       const fallbackAi: AiMeta = { source: 'fallback', reason: 'unavailable' };
-      const complaintJa = combinedNote || latestPatientTurn?.japaneseText || '外来受診相談';
+      const hasKana = (s: string) => /[\u3040-\u30ff]/.test(s);
+      const complaintJa =
+        (combinedNote && hasKana(combinedNote) ? combinedNote : '') ||
+        (latestPatientTurn?.japaneseText && hasKana(latestPatientTurn.japaneseText)
+          ? latestPatientTurn.japaneseText
+          : '') ||
+        '発熱・咽頭痛などの外来受診相談';
+
+      const defaultComplaintByLocale: Record<string, string> = {
+        'ja-JP': '外来受診相談',
+        'en-US': 'Outpatient consultation',
+        'cmn-Hans-CN': '门诊就诊咨询',
+        'yue-Hant-HK': '門診求診諮詢',
+        'ko-KR': '외래 진료 상담',
+        'fr-FR': 'Consultation externe',
+      };
+      const careInstByLocale: Record<string, string> = {
+        'ja-JP': '療養指示：安静と十分な水分補給を心がけ、症状悪化時は再受診',
+        'en-US': 'Care instructions: Rest well, stay hydrated, and return if symptoms worsen',
+        'cmn-Hans-CN': '护理指示：请注意充分休息与补充水分，如症状加重请及时复诊',
+        'yue-Hant-HK': '護理及休息指示：請充分休息同飲水，如果症狀惡化請再返嚟覆診',
+        'ko-KR': '요양 지침: 충분한 안정과 수분 섭취를 유지하고 증상 악화 시 재수진',
+        'fr-FR':
+          'Consignes de soins : Reposez-vous bien, hydratez-vous et reconsultez si les symptômes s’aggravent',
+      };
+      const targetForeignLocale = userLocale === 'ja-JP' ? 'en-US' : userLocale;
+      const targetCopy = getConsultUiCopy(targetForeignLocale);
       const complaintEn =
-        combinedNote || latestPatientTurn?.englishText || 'Outpatient consultation';
+        (!isOverseasEnDoctor && combinedNote ? combinedNote : '') ||
+        latestPatientTurn?.englishText ||
+        defaultComplaintByLocale[targetForeignLocale] ||
+        'Outpatient consultation';
+
+      const allergyJa =
+        allergyMemo.trim() && hasKana(allergyMemo.trim())
+          ? `既往・アレルギー：${allergyMemo.trim()}`
+          : allergyMemo.trim()
+          ? '既往・アレルギー：患者申告メモあり（薬物・食物アレルギー確認済み）'
+          : '所見：診察時の伝達内容を構造化して記録';
+
       const fallbackSummary: ConsultationSummary = {
         chiefComplaint: complaintJa,
         chiefComplaintEn: complaintEn,
-        diagnosticPoints: [
-          `主訴：${complaintJa}`,
-          allergyMemo.trim()
-            ? `既往・アレルギー：${allergyMemo.trim()}`
-            : '所見：診察時の伝達内容を構造化して記録',
-        ],
+        diagnosticPoints: [`主訴：${complaintJa}`, allergyJa],
         diagnosticPointsEn: [
-          `Chief complaint: ${complaintEn}`,
+          `${targetCopy.chiefComplaintHeading}: ${complaintEn}`,
           allergyMemo.trim()
-            ? `Allergies / History: ${allergyMemo.trim()}`
-            : 'Findings: Structured clinical notes recorded on device',
+            ? `${targetCopy.allergyNotePrefix}${allergyMemo.trim()}`
+            : `${targetCopy.diagnosticPointsHeading}: ${complaintEn}`,
         ],
         prescriptionsAndInstructions: [
           '療養指示：安静と十分な水分補給を心がけ、症状悪化時は再受診',
         ],
         prescriptionsAndInstructionsEn: [
-          'Care instructions: Rest well, stay hydrated, and return if symptoms worsen',
+          careInstByLocale[targetForeignLocale] ??
+            'Care instructions: Rest well, stay hydrated, and return if symptoms worsen',
         ],
         followUp: {
           spokenText: null,
           recommendedDate: null,
           recommendedStartTime: '',
-          title: isEn
-            ? `Follow-up Visit (${resolvedClinicName})`
-            : `再診予定（${resolvedClinicName}）`,
+          title: consultCopy.followUpDefaultTitle(resolvedClinicName),
           details: '',
         },
         ai: fallbackAi,
@@ -961,30 +1159,29 @@ function FaceToFaceConsultContent() {
             {phase === 'active' ? (
               <CallStatus
                 tone="live"
-                label={isEn ? 'Active · Consult' : '診察中'}
+                label={consultCopy.statusActive}
                 detail={
                   isOverseasEnDoctor
-                    ? '✈️ JA ⇄ Doctor EN'
-                    : isEn
-                    ? 'Flat 180° UI'
-                    : '机上平置きUI'
+                    ? `✈️ JA ⇄ ${localePreset.headerShortLabel}`
+                    : consultCopy.statusActiveDetail
                 }
               />
             ) : phase === 'summarizing' ? (
-              <CallStatus tone="waiting" label={isEn ? 'Creating Summary' : '診察要約を作成中'} />
+              <CallStatus tone="waiting" label={consultCopy.statusSummarizing} />
             ) : phase === 'summary' ? (
-              <CallStatus tone="ended" label={isEn ? 'Summary Ready' : '診察要約完了'} />
+              <CallStatus tone="ended" label={consultCopy.statusSummaryReady} />
             ) : (
               <CallStatus
                 tone="idle"
-                label={
-                  isEn
-                    ? `Prep Step ${setupStep}/2`
-                    : `準備 Step ${setupStep}/2`
-                }
+                label={consultCopy.statusPrepStep(setupStep)}
               />
             )}
-            <CareAiModeBadge ai={lastAiMeta} compact />
+            <CareAiModeBadge
+              ai={lastAiMeta}
+              compact
+              languageOverride={userLanguage}
+              localeOverride={effectiveUiLocale}
+            />
           </div>
         }
         actions={
@@ -999,7 +1196,7 @@ function FaceToFaceConsultContent() {
               className={buttonClass('secondary', 'md', 'px-3 text-[13px] whitespace-nowrap')}
             >
               <Home className="size-4 shrink-0" aria-hidden />
-              <span>{isEn ? 'Home' : 'トップへ'}</span>
+              <span>{consultCopy.headerHomeBtn}</span>
             </Link>
           )
         }
@@ -1019,7 +1216,7 @@ function FaceToFaceConsultContent() {
                     className="inline-flex min-h-8 items-center gap-1 rounded-lg border border-line-strong bg-canvas px-2.5 py-1 text-[12px] font-bold text-ink hover:border-voice"
                   >
                     <ArrowLeft className="size-3.5" aria-hidden />
-                    <span>{isEn ? 'Back' : '戻る'}</span>
+                    <span>{consultCopy.backBtn}</span>
                   </button>
                 )}
                 <span
@@ -1027,26 +1224,16 @@ function FaceToFaceConsultContent() {
                   className="inline-flex items-center rounded-full bg-voice-soft px-2.5 py-0.5 text-[12px] font-bold text-voice-strong"
                 >
                   {phase === 'setup'
-                    ? isEn
-                      ? `Prep Step ${setupStep}/2`
-                      : `準備 Step ${setupStep}/2`
-                    : isEn
-                    ? 'Summary & Follow-up'
-                    : '診察要約・再診登録'}
+                    ? consultCopy.statusPrepStep(setupStep)
+                    : consultCopy.summaryBadge}
                 </span>
               </div>
               <span className="truncate text-[12px] font-bold text-ink-2">
                 {phase === 'setup'
                   ? setupStep === 1
-                    ? isEn
-                      ? 'Language Pair & Booking'
-                      : '対話言語ペア・予約選択'
-                    : isEn
-                    ? 'Symptoms & Quick Phrases'
-                    : '症状メモ・登録文の確認'
-                  : isEn
-                  ? 'Post-Consultation Summary & Follow-up'
-                  : '診察後の構造化要約・再診登録'}
+                    ? consultCopy.step1Subtitle
+                    : consultCopy.step2Subtitle
+                  : consultCopy.summarySubtitle}
               </span>
             </div>
             {phase === 'setup' && (
@@ -1077,72 +1264,95 @@ function FaceToFaceConsultContent() {
                   Face-to-Face Consultation
                 </span>
                 <h1 className="text-[22px] font-bold leading-snug text-ink">
-                  {isEn ? 'Face-to-Face Consultation' : '対面診察モード'}
+                  {consultCopy.heroTitle}
                 </h1>
                 <p className="text-[13px] leading-relaxed text-ink-2">
-                  {isEn
-                    ? 'Place your phone flat on the desk: top 1/3 rotates 180° for the doctor, bottom 2/3 stays upright for you.'
-                    : isOverseasEnDoctor
-                    ? '海外の英語圏クリニック対応：上部1/3に英語医療表現を医師向け180度反転表示し、下部2/3に日本語訳と3択回答を正立表示します。'
-                    : 'スマホを診察机に平置きし、上部1/3を医師向けに上下反転表示、下部2/3をあなた向けに正立表示して双方向対話を支援します。'}
+                  {isOverseasEnDoctor
+                    ? `海外（${localePreset.nativeName}圏）クリニック対応：上部1/3に現地語の医療表現を医師向け180度反転表示し、下部2/3に日本語訳と3択回答を正立表示します。`
+                    : consultCopy.heroDesc}
                 </p>
               </div>
 
-              {/* 上部：アプリ表示言語切替（🇯🇵 日本語 / 🇺🇸 English） */}
-              <LanguageSelector compact />
-
-              {/* 双方向言語モード：対話言語ペア 3択セレクター */}
+              {/* 6言語連動：対話言語ペア動的セレクター（ヘッダーの言語切替と完全同期） */}
               <section
                 data-testid="consult-language-pair-selector"
-                className="space-y-2.5 rounded-2xl border border-line bg-surface p-3.5"
+                className={cx(
+                  'space-y-2.5 rounded-2xl border border-line bg-surface p-3.5',
+                  spotlightCardClass('active'),
+                )}
               >
                 <div className="space-y-0.5">
                   <p className="flex items-center gap-1.5 text-[14px] font-bold text-ink">
                     <Globe className="size-4 shrink-0 text-voice-strong" aria-hidden />
-                    <span>
-                      {isEn
-                        ? '1. Consultation Language Pair (Patient ⇄ Doctor)'
-                        : '1. 対話言語ペア（国内受診・海外受診の双方向切替）'}
-                    </span>
+                    <span>{consultCopy.langPairHeading}</span>
                   </p>
                   <p className="text-[12px] text-ink-2">
-                    {isEn
-                      ? 'Linked to your language above — or choose overseas JA ⇄ EN doctor mode.'
-                      : '国内受診の音声・筆談サポートから、海外の英語圏クリニック受診まで切り替えられます。'}
+                    {consultCopy.langPairDesc(localePreset.flag, localePreset.nativeName)}
                   </p>
                 </div>
 
                 <div
                   role="radiogroup"
-                  aria-label={isEn ? 'Consultation Language Pair' : '対話言語ペア'}
+                  aria-label={consultCopy.langPairHeading}
                   className="grid gap-2"
                 >
-                  {CONSULT_LANGUAGE_PAIR_OPTIONS.map((option) => {
-                    const checked = languagePair === option.id;
-                    return (
-                      <button
-                        key={option.id}
-                        type="button"
-                        role="radio"
-                        aria-checked={checked}
-                        data-testid={`lang-pair-${option.id}`}
-                        onClick={() => handleSelectLanguagePair(option.id)}
-                        className={cx(
-                          'flex w-full flex-col items-start gap-0.5 rounded-xl border-2 px-3.5 py-2 text-left transition-colors',
-                          checked
-                            ? 'border-voice bg-voice-soft'
-                            : 'border-line-strong bg-canvas hover:border-voice/60',
-                        )}
-                      >
-                        <span className="text-[13px] sm:text-[14px] font-bold text-ink">
-                          {isEn ? option.labelEn : option.labelJa}
-                        </span>
-                        <span className="text-[11px] sm:text-[12px] text-ink-2">
-                          {isEn ? option.descEn : option.descJa}
-                        </span>
-                      </button>
-                    );
-                  })}
+                  {/* 国内受診モード：患者: [選択言語] ⇄ 医師: 日本語 */}
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={!isOverseasEnDoctor}
+                    data-testid={
+                      userLocale === 'ja-JP'
+                        ? 'lang-pair-ja_ja'
+                        : userLocale === 'en-US'
+                        ? 'lang-pair-en_ja'
+                        : 'lang-pair-domestic'
+                    }
+                    onClick={() => {
+                      triggerHaptic('tap');
+                      setOverseasDoctorMode(false);
+                    }}
+                    className={cx(
+                      'flex w-full flex-col items-start gap-0.5 rounded-xl border-2 px-3.5 py-2.5 text-left transition-colors',
+                      !isOverseasEnDoctor
+                        ? 'border-voice bg-voice-soft'
+                        : 'border-line-strong bg-canvas hover:border-voice/60',
+                    )}
+                  >
+                    <span className="text-[13px] sm:text-[14px] font-bold text-ink">
+                      {`${localePreset.flag} 患者: ${localePreset.nativeName} ⇄ 医師: 日本語`}
+                    </span>
+                    <span className="text-[11px] sm:text-[12px] text-ink-2">
+                      {consultCopy.domesticPairDesc(localePreset.nativeName)}
+                    </span>
+                  </button>
+
+                  {/* 海外受診モード（選択言語が日本語以外のとき表示）：患者: 日本語 ⇄ 医師: [選択言語] */}
+                  {userLocale !== 'ja-JP' && (
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={isOverseasEnDoctor}
+                      data-testid="lang-pair-ja_en"
+                      onClick={() => {
+                        triggerHaptic('tap');
+                        setOverseasDoctorMode(true);
+                      }}
+                      className={cx(
+                        'flex w-full flex-col items-start gap-0.5 rounded-xl border-2 px-3.5 py-2.5 text-left transition-colors',
+                        isOverseasEnDoctor
+                          ? 'border-voice bg-voice-soft'
+                          : 'border-line-strong bg-canvas hover:border-voice/60',
+                      )}
+                    >
+                      <span className="text-[13px] sm:text-[14px] font-bold text-ink">
+                        {`✈️ 患者: 日本語 ⇄ 医師: ${localePreset.nativeName}`}
+                      </span>
+                      <span className="text-[11px] sm:text-[12px] text-ink-2">
+                        {`海外滞在中の日本人患者が現地（${localePreset.nativeName}）クリニックを受診するモード`}
+                      </span>
+                    </button>
+                  )}
                 </div>
               </section>
 
@@ -1153,9 +1363,7 @@ function FaceToFaceConsultContent() {
                   className="space-y-2.5 rounded-2xl border-2 border-voice bg-voice-soft p-3.5 shadow-sm"
                 >
                   <h2 className="text-[14px] font-bold leading-snug text-voice-strong">
-                    {isEn
-                      ? '2. 📋 Carry Over from Saved Appointment (Optional)'
-                      : '2. 📋 予約済みの診察記録から引き継ぐ（任意・予約なしでも可）'}
+                    {consultCopy.carryOverHeading}
                   </h2>
 
                   <div className="space-y-2">
@@ -1175,7 +1383,7 @@ function FaceToFaceConsultContent() {
                               </p>
                               {(rec.date || rec.startTime) && (
                                 <p className="text-[12px] font-medium text-voice-strong">
-                                  {isEn ? 'Booked:' : '予約日時:'} {rec.date ?? ''}{' '}
+                                  {consultCopy.bookedPrefix} {rec.date ?? ''}{' '}
                                   {rec.startTime ?? ''}
                                 </p>
                               )}
@@ -1185,11 +1393,7 @@ function FaceToFaceConsultContent() {
                             </div>
                             <button
                               type="button"
-                              aria-label={
-                                isEn
-                                  ? 'Delete saved booking record'
-                                  : 'この予約記録を削除'
-                              }
+                              aria-label={consultCopy.deleteSavedBookingAria}
                               onClick={() => deleteReservationRecord(rec.id)}
                               className="rounded-md p-1.5 text-ink-2 hover:bg-danger-soft hover:text-danger-strong"
                             >
@@ -1217,12 +1421,8 @@ function FaceToFaceConsultContent() {
                             <ClipboardPaste className="size-4 shrink-0" aria-hidden />
                             <span>
                               {isApplied
-                                ? isEn
-                                  ? '✓ Loaded — Tap "Next" Below'
-                                  : '✓ 予約情報を読み込みました（下の「次へ進む」へ）'
-                                : isEn
-                                ? 'Load This Booking in 1 Tap'
-                                : '1タップでこの予約情報（病院名・症状）を読み込む'}
+                                ? consultCopy.loadedBookingBtn
+                                : consultCopy.loadBookingBtn}
                             </span>
                           </button>
                         </div>
@@ -1233,19 +1433,15 @@ function FaceToFaceConsultContent() {
               ) : (
                 <section className="rounded-2xl border border-line bg-surface p-3.5">
                   <p className="text-[13px] font-bold text-ink">
-                    {isEn
-                      ? '2. Walk-in / No Prior Booking Needed'
-                      : '2. 予約なしでそのまま新規開始できます'}
+                    {consultCopy.walkInTitle}
                   </p>
                   <p className="mt-0.5 text-[12px] text-ink-2">
-                    {isEn
-                      ? 'Proceed to Step 2 to optionally enter a symptom memo or start immediately.'
-                      : '飛び込み受診や再診時も、次のステップで症状メモ（任意）を確認してすぐ開始できます。'}
+                    {consultCopy.walkInDesc}
                   </p>
                 </section>
               )}
 
-              <LocalStorageBadge />
+              <LocalStorageBadge localeOverride={effectiveUiLocale} />
 
               <button
                 type="button"
@@ -1257,11 +1453,7 @@ function FaceToFaceConsultContent() {
                   cx('w-full', actionCueClass(savedReservations.length === 0 && !handoffAppliedId)),
                 )}
               >
-                <span>
-                  {isEn
-                    ? 'Next: Symptoms & Saved Phrases (Step 2/2)'
-                    : '次へ進む（症状メモ・登録文の確認へ）'}
-                </span>
+                <span>{consultCopy.setupNextBtn}</span>
                 <ArrowRight className="size-5 shrink-0" aria-hidden />
               </button>
 
@@ -1269,11 +1461,7 @@ function FaceToFaceConsultContent() {
               {savedRecords.length > 0 && (
                 <details className="rounded-xl border border-line bg-surface">
                   <summary className="flex min-h-11 cursor-pointer items-center justify-between px-4 py-2.5 text-[13px] font-bold text-ink">
-                    <span>
-                      {isEn
-                        ? `Saved Consultation Summaries (${savedRecords.length})`
-                        : `この端末に保存された診察要約（${savedRecords.length}件）`}
-                    </span>
+                    <span>{consultCopy.savedSummariesHeading(savedRecords.length)}</span>
                     <span className="text-[11px] font-normal text-ink-2">localStorage</span>
                   </summary>
                   <ul className="space-y-2 border-t border-line p-3">
@@ -1293,16 +1481,13 @@ function FaceToFaceConsultContent() {
                               : rec.summary.chiefComplaint}
                           </p>
                           <p className="truncate text-[11px] text-ink-2">
-                            {new Date(rec.createdAt).toLocaleDateString(isEn ? 'en-US' : 'ja-JP')} ・ {rec.clinicName}
+                            {new Date(rec.createdAt).toLocaleDateString(effectiveUiLocale)} ・{' '}
+                            {rec.clinicName}
                           </p>
                         </button>
                         <button
                           type="button"
-                          aria-label={
-                            isEn
-                              ? 'Delete this record from device'
-                              : 'この記録を端末から削除'
-                          }
+                          aria-label={consultCopy.deleteSavedConsultAria}
                           onClick={() => deleteConsultationRecord(rec.id)}
                           className="rounded-md p-2 text-ink-2 hover:bg-danger-soft hover:text-danger-strong"
                         >
@@ -1329,11 +1514,7 @@ function FaceToFaceConsultContent() {
                   className="flex items-center gap-1.5 rounded-xl border border-voice bg-voice-soft px-3.5 py-2 text-[13px] font-bold text-voice-strong"
                 >
                   <CheckCircle2 className="size-4 shrink-0" aria-hidden />
-                  <span>
-                    {isEn
-                      ? 'Booking info carried over (you can edit or add allergies below).'
-                      : '予約記録を引き継ぎ済み（下で自由に追記・編集できます）'}
-                  </span>
+                  <span>{consultCopy.handoffAppliedBanner}</span>
                 </p>
               )}
 
@@ -1344,34 +1525,22 @@ function FaceToFaceConsultContent() {
               >
                 <div className="space-y-0.5">
                   <h1 className="text-[17px] font-bold text-ink">
-                    {isEn
-                      ? 'Pre-Consultation Symptom & Allergy Memo'
-                      : '診察前の症状・アレルギーメモ（任意）'}
+                    {consultCopy.memoCardHeading}
                   </h1>
-                  <p className="text-[12px] text-ink-2">
-                    {isEn
-                      ? 'Optional — you can also leave fields blank and start right away.'
-                      : '空のままでもすぐ診察を開始できます。審査時は「例を入力」が便利です。'}
-                  </p>
+                  <p className="text-[12px] text-ink-2">{consultCopy.memoCardDesc}</p>
                 </div>
 
                 <div className="space-y-1.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <label htmlFor="consult-complaint" className="min-w-0 text-[14px] font-bold text-ink">
-                      {isEn ? 'Today’s Symptoms / Notes (Optional)' : '最初に医師へ見せる主訴メモ（任意）'}
+                      {consultCopy.symptomsLabel}
                     </label>
                     <div className="flex flex-wrap items-center gap-1.5">
                       <button
                         type="button"
                         data-testid="consult-ai-polish-button"
                         disabled={!chiefComplaint.trim() || isPolishingComplaint}
-                        title={
-                          !chiefComplaint.trim()
-                            ? isEn
-                              ? 'Enter your symptoms first to polish with AI'
-                              : 'メモを入力するとAIブラッシュアップが使えます'
-                            : undefined
-                        }
+                        title={!chiefComplaint.trim() ? consultCopy.polishEmptyTitle : undefined}
                         onClick={() => void handlePolishChiefComplaint()}
                         className={buttonClass(
                           'secondary',
@@ -1385,13 +1554,7 @@ function FaceToFaceConsultContent() {
                           <Sparkles className="size-3.5 shrink-0 text-voice-strong" aria-hidden />
                         )}
                         <span>
-                          {isPolishingComplaint
-                            ? isEn
-                              ? 'Polishing...'
-                              : '整形中...'
-                            : isEn
-                            ? '✨ AI Polish'
-                            : '✨ AIブラッシュアップ'}
+                          {isPolishingComplaint ? consultCopy.polishingLabel : consultCopy.polishBtn}
                         </span>
                       </button>
                       <button
@@ -1408,7 +1571,7 @@ function FaceToFaceConsultContent() {
                         )}
                       >
                         <Wand2 className="size-3.5 shrink-0 text-voice-strong" aria-hidden />
-                        <span>{isEn ? 'Fill Example' : '例を入力'}</span>
+                        <span>{consultCopy.fillExampleBtn}</span>
                       </button>
                     </div>
                   </div>
@@ -1418,11 +1581,7 @@ function FaceToFaceConsultContent() {
                     value={chiefComplaint}
                     maxLength={MAX_PATIENT_TEXT_LENGTH}
                     onChange={(event) => setChiefComplaint(event.target.value)}
-                    placeholder={
-                      isEn
-                        ? 'e.g., Sore throat and 38.0°C fever since last night'
-                        : '例：昨日の夜から喉の痛みがあり、今朝は38.0度の熱がありました'
-                    }
+                    placeholder={consultCopy.symptomsPlaceholder}
                     className="w-full resize-none rounded-lg border border-line-strong bg-canvas px-3 py-2 text-[14px] leading-relaxed text-ink placeholder:text-ink-2/70 focus:border-voice"
                   />
                 </div>
@@ -1430,9 +1589,7 @@ function FaceToFaceConsultContent() {
                 {/* アレルギー・服薬メモ */}
                 <label className="block space-y-1">
                   <span className="block text-[13px] font-bold text-ink">
-                    {isEn
-                      ? 'Allergies & Current Medications (Optional)'
-                      : 'アレルギー・服用中のお薬メモ（任意）'}
+                    {consultCopy.allergyLabel}
                   </span>
                   <input
                     type="text"
@@ -1440,11 +1597,7 @@ function FaceToFaceConsultContent() {
                     value={allergyMemo}
                     maxLength={160}
                     onChange={(event) => setAllergyMemo(event.target.value)}
-                    placeholder={
-                      isEn
-                        ? 'e.g., No drug allergies. Not taking any medications.'
-                        : '例：薬・食物アレルギーなし。現在服用中の薬はありません。'
-                    }
+                    placeholder={consultCopy.allergyPlaceholder}
                     className="min-h-10 w-full rounded-lg border border-line-strong bg-canvas px-3 text-[13px] text-ink placeholder:text-ink-2/70 focus:border-voice"
                   />
                 </label>
@@ -1452,9 +1605,7 @@ function FaceToFaceConsultContent() {
                 {/* 受診先の医療機関名 */}
                 <label className="block space-y-1">
                   <span className="block text-[12px] font-bold text-ink-2">
-                    {isEn
-                      ? 'Clinic Name (for follow-up calendar)'
-                      : '受診先の医療機関名（再診カレンダー登録用）'}
+                    {consultCopy.clinicNameLabel}
                   </span>
                   <input
                     type="text"
@@ -1499,11 +1650,7 @@ function FaceToFaceConsultContent() {
                 ) : (
                   <Stethoscope className="size-5 shrink-0" aria-hidden />
                 )}
-                <span>
-                  {isEn
-                    ? '[Start Consultation (Flat-on-Desk 180° UI)]'
-                    : '[診察を開始する（机上平置きUIへ）]'}
-                </span>
+                <span>{consultCopy.startConsultBtn}</span>
               </button>
             </div>
           </div>
@@ -1516,6 +1663,7 @@ function FaceToFaceConsultContent() {
               clinicName={viewingSavedRecord.clinicName}
               clinicAddress={viewingSavedRecord.clinicAddress}
               userLanguage={userLanguage}
+              userLocale={effectiveUiLocale}
               doctorLanguage={viewingSavedRecord.doctorLanguage}
               summary={viewingSavedRecord.summary}
               turns={viewingSavedRecord.turns}
@@ -1528,11 +1676,11 @@ function FaceToFaceConsultContent() {
         {/* ==================== Step 2: 診察中（机上平置き・上下反転集中UI） ==================== */}
         {phase === 'active' && (
           <div className="flex h-full flex-col overflow-hidden" data-testid="consult-step-2">
-            {/* 上部：医師側エリア（机上平置き時に医師から正立して読めるよう 180度回転・タイムライン優先のコンパクト高さ） */}
+            {/* 上部：医師側エリア（国内病院受診時は常に日本語 ja-JP・海外受診時のみ現地語） */}
             <section
               aria-label={
                 isOverseasEnDoctor
-                  ? 'Doctor rotated display area in English (180°)'
+                  ? 'Doctor rotated display area in foreign language (180°)'
                   : isEn
                   ? 'Doctor rotated display area (180°)'
                   : '医師側表示エリア（180度回転）'
@@ -1544,8 +1692,8 @@ function FaceToFaceConsultContent() {
               <div className="flex items-center justify-between gap-2">
                 <span className="rounded-full bg-voice px-2 py-0.5 text-[10px] font-bold text-on-voice">
                   {isOverseasEnDoctor
-                    ? 'Doctor View (Patient Message in English)'
-                    : `医師側画面（患者からの伝達）${isEn ? ' · Doctor View' : ''}`}
+                    ? `Doctor View (${localePreset.nativeName})`
+                    : '医師側画面（患者からの伝達）'}
                 </span>
                 {doctorDisplayMessage && (
                   <button
@@ -1559,7 +1707,7 @@ function FaceToFaceConsultContent() {
                     className="inline-flex items-center gap-1 rounded-md border border-voice/40 bg-surface px-2 py-0.5 text-[10px] font-bold text-voice-strong"
                   >
                     <Volume2 className="size-3" aria-hidden />
-                    {isOverseasEnDoctor ? 'Play Audio (EN)' : '音声で聞く'}
+                    {isOverseasEnDoctor ? `Play Audio (${localePreset.headerShortLabel})` : '音声で聞く'}
                   </button>
                 )}
               </div>
@@ -1575,7 +1723,7 @@ function FaceToFaceConsultContent() {
                 ) : (
                   <p className="text-[12px] leading-snug text-ink-2">
                     {isOverseasEnDoctor
-                      ? 'When the patient selects or types a message, clear English medical phrasing will appear here.'
+                      ? 'When the patient selects or types a message, clear medical phrasing will appear here.'
                       : '患者が症状・返答を選ぶと、ここに日本語の医療表現が大きく表示されます。'}
                   </p>
                 )}
@@ -1606,7 +1754,7 @@ function FaceToFaceConsultContent() {
                         ? `Listening… ${doctorLiveText || '(Release to send)'}`
                         : `聞き取り中… ${doctorLiveText || '（離すと送信）'}`
                       : isOverseasEnDoctor
-                      ? 'Doctor Push-to-Talk (Hold & Speak in English)'
+                      ? `Doctor Push-to-Talk (${localePreset.nativeName})`
                       : '医師用 Push-to-Talk（押しながら話す）'}
                   </span>
                 </button>
@@ -1615,12 +1763,12 @@ function FaceToFaceConsultContent() {
                   onClick={() => setDoctorManualOpen((prev) => !prev)}
                   className="min-h-8 shrink-0 rounded-lg border border-line-strong bg-surface px-2 py-0.5 text-[11px] font-bold text-ink"
                 >
-                  {isOverseasEnDoctor ? 'Type (EN)' : '手入力'}
+                  {isOverseasEnDoctor ? `Type (${localePreset.headerShortLabel})` : '手入力'}
                 </button>
               </div>
             </section>
 
-            {/* 中央アクションバー：1行横並び（grid-cols-2 gap-2）に圧縮 ＆ 回答送信直後は左ボタンを閃光＋マイクロ振動で誘導 */}
+            {/* 中央アクションバー：1行横並び（grid-cols-2 gap-2） ＆ 回答送信直後は穏やかな呼吸パルス光彩で誘導 */}
             <div
               data-testid="consult-central-action-bar"
               className="grid shrink-0 grid-cols-2 gap-2 border-y border-line bg-subtle px-2.5 py-1.5"
@@ -1640,9 +1788,7 @@ function FaceToFaceConsultContent() {
                 {isDoctorSimulating && (
                   <LoaderCircle className="size-3.5 shrink-0 animate-spin text-voice" aria-hidden />
                 )}
-                <span className="truncate">
-                  {isEn ? '🤖 Next Question (Demo)' : '🤖 次の質問(デモ用)'}
-                </span>
+                <span className="truncate">{consultCopy.nextQuestionDemoBtn}</span>
               </button>
 
               <button
@@ -1655,9 +1801,7 @@ function FaceToFaceConsultContent() {
                   'min-h-9 w-full px-2 py-1 text-[12px] whitespace-nowrap',
                 )}
               >
-                <span className="truncate">
-                  {isEn ? '✅ End & Summarize' : '✅ 診察終了・要約へ'}
-                </span>
+                <span className="truncate">{consultCopy.endAndSummarizeBtn}</span>
               </button>
             </div>
 
@@ -1669,7 +1813,7 @@ function FaceToFaceConsultContent() {
                   onChange={(event) => setDoctorManualText(event.target.value)}
                   placeholder={
                     isOverseasEnDoctor
-                      ? "Type doctor's statement in English to test..."
+                      ? `Type doctor's statement in ${localePreset.nativeName} to test...`
                       : '医師の発言（日本語）を入力してテスト...'
                   }
                   className="min-h-8 flex-1 rounded-lg border border-line-strong bg-canvas px-2.5 text-[13px] text-ink"
@@ -1685,18 +1829,18 @@ function FaceToFaceConsultContent() {
                   }}
                   className={buttonClass('primary', 'md', 'min-h-8 px-3 text-[12px] whitespace-nowrap')}
                 >
-                  {isOverseasEnDoctor ? 'Send as Doctor (EN)' : '医師として発言'}
+                  {isOverseasEnDoctor ? `Send as Doctor (${localePreset.headerShortLabel})` : '医師として発言'}
                 </button>
               </div>
             )}
 
-            {/* 下部：患者側エリア（正立表示：画面高さの約55〜60%を占める吹き出し会話タイムライン ＋ デフォルト格納1行3択バー ＋ 即答フレーズ＆自由入力） */}
+            {/* 下部：患者側エリア（正立表示：選択した6言語に完全同期） */}
             <section
               aria-label={isEn ? 'Patient upright control area' : '患者側操作エリア（正立表示）'}
               data-testid="patient-upright-area"
               className="flex min-h-0 flex-1 flex-col justify-between bg-canvas"
             >
-              {/* LINE/WhatsApp風の吹き出し会話タイムライン（医師＝左寄せ・原文＋翻訳、患者＝右寄せ・直近2〜3往復を常時見渡せる広い領域） */}
+              {/* 吹き出し会話タイムライン */}
               <div
                 data-testid="consult-timeline-log"
                 role="log"
@@ -1711,9 +1855,7 @@ function FaceToFaceConsultContent() {
 
                 {turns.length === 0 && (
                   <p className="rounded-xl border border-line bg-surface px-3.5 py-3 text-[13px] leading-relaxed text-ink-2">
-                    {isEn
-                      ? 'Tap "🤖 Next Question (Demo)" above to start the doctor consultation.'
-                      : '上の「🤖 次の質問(デモ用)」を押すと問診が進みます。'}
+                    {consultCopy.timelineEmptyHint}
                   </p>
                 )}
 
@@ -1733,9 +1875,7 @@ function FaceToFaceConsultContent() {
                             data-testid={isLatestDoctor ? 'patient-doctor-box-header' : undefined}
                             className="text-[11px] font-bold text-voice-strong"
                           >
-                            {isEn
-                              ? "🩺 Doctor's Question (Translated for Patient)"
-                              : '🩺 医師からの質問・説明（患者用・翻訳表示）'}
+                            {consultCopy.doctorBoxHeader}
                           </span>
                           <button
                             type="button"
@@ -1748,7 +1888,9 @@ function FaceToFaceConsultContent() {
                             className="inline-flex items-center gap-1 rounded-full bg-voice-soft px-2 py-0.5 text-[10px] font-bold text-voice-strong hover:bg-voice hover:text-on-voice"
                           >
                             <Volume2 className="size-3" aria-hidden />
-                            {isOverseasEnDoctor ? '英語再生' : isEn ? 'Replay' : '読み上げ'}
+                            {isOverseasEnDoctor
+                              ? `${localePreset.headerShortLabel}再生`
+                              : consultCopy.replayBtn}
                           </button>
                         </div>
 
@@ -1766,7 +1908,7 @@ function FaceToFaceConsultContent() {
                                   data-testid={isLatestDoctor ? 'patient-doctor-english' : undefined}
                                   className="text-[13px] font-medium leading-relaxed text-ink-2 text-pretty break-words"
                                 >
-                                  🇺🇸 {turn.englishText}
+                                  {localePreset.flag} {turn.englishText}
                                 </p>
                               )}
                               <p
@@ -1786,7 +1928,7 @@ function FaceToFaceConsultContent() {
                                   data-testid={isLatestDoctor ? 'patient-doctor-english' : undefined}
                                   className="rounded-xl bg-voice-soft px-3 py-1.5 text-[14px] font-bold leading-relaxed text-voice-strong text-pretty break-words"
                                 >
-                                  🇺🇸 {turn.englishText}
+                                  {localePreset.flag} {turn.englishText}
                                 </p>
                               )}
                             </>
@@ -1810,7 +1952,7 @@ function FaceToFaceConsultContent() {
                       className="flex flex-col items-end gap-0.5"
                     >
                       <span className="px-1 text-[11px] font-bold text-ink-2">
-                        {isEn ? '🙋 You (Patient)' : '🙋 あなた（患者）'}
+                        {consultCopy.youPatientLabel}
                       </span>
                       <div className="max-w-[88%] space-y-1 rounded-2xl rounded-tr-xs bg-voice px-3.5 py-2 text-on-voice shadow-xs">
                         <p className="text-[14px] font-bold leading-relaxed text-pretty break-words">
@@ -1819,8 +1961,8 @@ function FaceToFaceConsultContent() {
                         {showDoctorSub && (
                           <p className="border-t border-white/25 pt-1 text-[11px] leading-snug text-white/90 text-pretty break-words">
                             {isOverseasEnDoctor
-                              ? `🇺🇸 医師表示 (EN): ${turn.englishText}`
-                              : `🇯🇵 Shown to Doctor: ${turn.japaneseText}`}
+                              ? `${localePreset.flag} 医師表示 (${localePreset.headerShortLabel}): ${turn.englishText}`
+                              : `🇯🇵 ${consultCopy.shownToDoctorPrefix} ${turn.japaneseText}`}
                           </p>
                         )}
                       </div>
@@ -1831,11 +1973,7 @@ function FaceToFaceConsultContent() {
                 {isDoctorSimulating && (
                   <div className="flex items-center gap-2 rounded-2xl rounded-tl-xs border border-line bg-surface px-3.5 py-2 text-[12px] text-ink-2">
                     <LoaderCircle className="size-3.5 shrink-0 animate-spin text-voice" aria-hidden />
-                    <span>
-                      {isEn
-                        ? 'Doctor is responding & preparing 3-choice replies...'
-                        : '医師の発言と3択回答候補を準備しています...'}
-                    </span>
+                    <span>{consultCopy.doctorRespondingStatus}</span>
                   </div>
                 )}
 
@@ -1868,20 +2006,12 @@ function FaceToFaceConsultContent() {
                   >
                     <span data-testid="suggestions-drawer-title" className="truncate">
                       {isDoctorSimulating
-                        ? isEn
-                          ? '💡 Preparing AI 3-Choice Replies...'
-                          : '💡 AI3択回答候補を生成中...'
+                        ? consultCopy.preparingSuggestionsBtn
                         : isSuggestionsOpen
-                        ? isEn
-                          ? `💡 Close AI 3-Choice Replies (${suggestions.length}) ▼`
-                          : `💡 AI3択回答候補を閉じる（${suggestions.length}件） ▼`
+                        ? consultCopy.closeSuggestionsBtn(suggestions.length)
                         : suggestions.length > 0
-                        ? isEn
-                          ? `💡 Open AI 3-Choice Replies (${suggestions.length}) ▲`
-                          : `💡 AI3択回答候補を開く（${suggestions.length}件） ▲`
-                        : isEn
-                        ? '✓ Sent — Tap "🤖 Next Question (Demo)" above'
-                        : '✓ 返答送信済み（上の「🤖 次の質問(デモ用)」へ）'}
+                        ? consultCopy.openSuggestionsBtn(suggestions.length)
+                        : consultCopy.sentNextHintBtn}
                     </span>
                   </button>
 
@@ -1890,9 +2020,7 @@ function FaceToFaceConsultContent() {
                       {isDoctorSimulating ? (
                         <p className="flex items-center gap-2 rounded-xl border border-line bg-surface px-3 py-2 text-[12px] text-ink-2">
                           <LoaderCircle className="size-4 shrink-0 animate-spin text-voice" aria-hidden />
-                          {isEn
-                            ? 'Preparing 3 context-aware replies...'
-                            : '文脈から3択回答を生成しています...'}
+                          {consultCopy.preparingSuggestionsBody}
                         </p>
                       ) : suggestions.length > 0 ? (
                         <div className="grid gap-1" data-testid="consult-suggestions">
@@ -1914,8 +2042,8 @@ function FaceToFaceConsultContent() {
                                 {showDoctorSub && (
                                   <span className="text-[11px] leading-tight text-ink-2">
                                     {isOverseasEnDoctor
-                                      ? `🇺🇸 医師表示 (EN): ${item.text}`
-                                      : `🇯🇵 ${isEn ? 'Shown to Doctor:' : '医師表示:'} ${item.text}`}
+                                      ? `${localePreset.flag} 医師表示 (${localePreset.headerShortLabel}): ${item.text}`
+                                      : `🇯🇵 ${consultCopy.shownToDoctorPrefix} ${item.text}`}
                                   </span>
                                 )}
                               </button>
@@ -1924,9 +2052,7 @@ function FaceToFaceConsultContent() {
                         </div>
                       ) : (
                         <p className="rounded-xl border border-dashed border-voice/60 bg-surface px-3 py-1.5 text-[12px] font-medium text-voice-strong">
-                          {isEn
-                            ? '✓ Sent to Doctor View. Tap "🤖 Next Question (Demo)" above for the next question.'
-                            : '✓ 返答を医師側画面に表示しました。光っている中央バーの「🤖 次の質問(デモ用)」を押すと次の質問へ進みます。'}
+                          {consultCopy.sentNextBody}
                         </p>
                       )}
                     </div>
@@ -1938,7 +2064,7 @@ function FaceToFaceConsultContent() {
                   <div className="space-y-1" data-testid="consult-quick-phrases-bar">
                     <div className="flex items-center justify-between gap-2">
                       <p className="text-[11px] font-bold text-ink-2">
-                        {isEn ? 'Quick Phrases (1-Tap):' : '即答フレーズ（ワンタップ伝達）：'}
+                        {consultCopy.quickPhrasesLabel}
                       </p>
                       <button
                         type="button"
@@ -1952,11 +2078,7 @@ function FaceToFaceConsultContent() {
                             : 'border-voice/50 bg-voice-soft text-voice-strong hover:bg-voice hover:text-on-voice',
                         )}
                       >
-                        <span>
-                          {isEn
-                            ? `📌 Saved Phrases (${customPhrases.length})`
-                            : `📌 登録文（${customPhrases.length}件）`}
-                        </span>
+                        <span>{consultCopy.savedPhrasesBtn(customPhrases.length)}</span>
                         {isSavedPhrasesOpen ? (
                           <ChevronUp className="size-3 shrink-0" aria-hidden />
                         ) : (
@@ -1965,7 +2087,7 @@ function FaceToFaceConsultContent() {
                       </button>
                     </div>
 
-                    {/* 常時表示バー：標準即答フレーズのみを優先表示（右スワイプ・横スクロールインジケーター対応） */}
+                    {/* 常時表示バー：標準即答フレーズのみを優先表示 */}
                     <QuickPhraseRail
                       itemCount={standardQuickPhrases.length}
                       isEn={isEn}
@@ -2004,9 +2126,7 @@ function FaceToFaceConsultContent() {
                           ))
                         ) : (
                           <p className="px-1 py-0.5 text-[12px] text-ink-2">
-                            {isEn
-                              ? 'No saved phrases yet. You can add them in Prep Step 2.'
-                              : '登録済みの文はありません（準備 Step 2で登録できます）。'}
+                            {consultCopy.noSavedPhrasesHint}
                           </p>
                         )}
                       </div>
@@ -2020,7 +2140,7 @@ function FaceToFaceConsultContent() {
                     {/* 1段目（上段）：テキスト入力欄を横幅いっぱい（w-full）に広く確保 */}
                     <input
                       type="text"
-                      aria-label={isEn ? 'Message for the doctor' : '医師に伝える内容'}
+                      aria-label={consultCopy.freeInputAria}
                       value={patientInput}
                       maxLength={MAX_PATIENT_TEXT_LENGTH}
                       onChange={(event) => setPatientInput(event.target.value)}
@@ -2032,10 +2152,8 @@ function FaceToFaceConsultContent() {
                       }}
                       placeholder={
                         isOverseasEnDoctor
-                          ? '日本語で入力（「✨ AI整形」で編集、「📤 英語で表示」で確定）'
-                          : isEn
-                          ? 'Type or speak your message — edit after AI Polish, then Show to Doctor'
-                          : '症状や質問を入力（「✨ AI整形」で編集、「📤 医師へ表示」で確定）'
+                          ? `日本語で入力（「✨ AI整形」で編集、「📤 ${localePreset.headerShortLabel}で表示」で確定）`
+                          : consultCopy.freeInputPlaceholder
                       }
                       className="min-h-10 w-full rounded-lg border border-line-strong bg-canvas px-3 text-[14px] text-ink placeholder:text-ink-2/70 focus:border-voice"
                     />
@@ -2051,13 +2169,9 @@ function FaceToFaceConsultContent() {
                         onClick={handleTogglePatientVoiceInput}
                         aria-pressed={isPatientRecording}
                         aria-label={
-                          isEn
-                            ? isPatientRecording
-                              ? 'Stop voice input'
-                              : 'Voice input'
-                            : isPatientRecording
-                            ? '音声入力を停止'
-                            : '患者の音声入力'
+                          isPatientRecording
+                            ? consultCopy.voiceStopAria
+                            : consultCopy.voiceStartAria
                         }
                         className={buttonClass(
                           isPatientRecording ? 'danger' : 'secondary',
@@ -2071,13 +2185,9 @@ function FaceToFaceConsultContent() {
                           <Mic className="size-3.5 shrink-0" aria-hidden />
                         )}
                         <span>
-                          {isEn
-                            ? isPatientRecording
-                              ? 'Stop'
-                              : '🎤 Voice'
-                            : isPatientRecording
-                            ? '停止'
-                            : '🎤 音声入力'}
+                          {isPatientRecording
+                            ? consultCopy.voiceStopLabel
+                            : consultCopy.voiceStartLabel}
                         </span>
                       </button>
 
@@ -2095,7 +2205,7 @@ function FaceToFaceConsultContent() {
                         {isPatientPolishing && (
                           <LoaderCircle className="size-3.5 shrink-0 animate-spin text-voice" aria-hidden />
                         )}
-                        <span>{isEn ? '✨ AI Polish' : '✨ AI整形'}</span>
+                        <span>{consultCopy.activePolishBtn}</span>
                       </button>
 
                       <button
@@ -2114,10 +2224,8 @@ function FaceToFaceConsultContent() {
                         )}
                         <span>
                           {isOverseasEnDoctor
-                            ? '📤 英語で表示'
-                            : isEn
-                            ? '📤 Show to Doctor'
-                            : '📤 医師へ表示'}
+                            ? `📤 ${localePreset.headerShortLabel}で表示`
+                            : consultCopy.showToDoctorBtn}
                         </span>
                       </button>
                     </div>
@@ -2132,15 +2240,13 @@ function FaceToFaceConsultContent() {
         {phase === 'summarizing' && (
           <div className="mx-auto w-full max-w-md space-y-3 px-4 py-12" aria-live="polite">
             <h1 className="text-[22px] font-bold text-ink">
-              {isEn ? 'Summarizing Consultation...' : '診察内容を要約しています...'}
+              {consultCopy.summarizingTitle}
             </h1>
             <p className="flex items-center gap-2 text-[14px] text-ink-2">
               <LoaderCircle className="size-4 shrink-0 animate-spin text-voice" aria-hidden />
-              {isEn
-                ? 'Structuring your Chief Complaint, Key Points, Prescriptions, and Follow-up Date, saving strictly to this browser.'
-                : '対話ログから「主訴・診断ポイント・処方/指示・次回受診日」を構造化し、端末ローカルに安全保存しています。'}
+              {consultCopy.summarizingDesc}
             </p>
-            <LocalStorageBadge />
+            <LocalStorageBadge localeOverride={effectiveUiLocale} />
           </div>
         )}
 
@@ -2151,6 +2257,7 @@ function FaceToFaceConsultContent() {
               clinicName={clinicName.trim() || SANDBOX_CLINIC.name}
               clinicAddress={clinicAddress}
               userLanguage={userLanguage}
+              userLocale={effectiveUiLocale}
               doctorLanguage={doctorLanguage}
               summary={summary}
               turns={turns}

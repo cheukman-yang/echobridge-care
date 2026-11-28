@@ -1,4 +1,8 @@
-import type { UserLanguage } from './userLanguage';
+import {
+  formatJapanesePreferredTimesSentence,
+  stripTrailingPreferredTimes,
+} from './i18n';
+import type { SupportedLocale, UserLanguage } from './userLanguage';
 
 /** AIブラッシュアップ対象の入力欄種別。 */
 export type DraftPolishField = 'symptoms' | 'intent' | 'consult_memo';
@@ -7,6 +11,7 @@ export interface DraftPolishInput {
   text: string;
   field: DraftPolishField;
   userLanguage: UserLanguage;
+  userLocale?: SupportedLocale;
   departmentLabel?: string;
   preferredSlots?: string[];
 }
@@ -56,11 +61,82 @@ function normalizeColloquialEn(raw: string): string {
  * ユーザーが入力していない症状や事実を創作せず、丁寧で伝わりやすい文章へ整える。
  */
 export function polishDraftLocally(input: DraftPolishInput): string {
-  const raw = input.text.trim();
+  const raw = stripTrailingPreferredTimes(input.text.trim());
   if (!raw) return '';
 
   const slots = (input.preferredSlots ?? []).map((s) => s.trim()).filter(Boolean).slice(0, 3);
   const dept = input.departmentLabel?.trim() ?? '';
+  const locale = input.userLocale;
+
+  if (locale === 'cmn-Hans-CN') {
+    const clean = raw.replace(/[。．.!！?？、,\s]+$/, '');
+    if (input.field === 'intent') {
+      const slotPart =
+        slots.length > 0
+          ? `。希望就诊时间：${slots.map((s, idx) => `第${idx + 1}志愿：${s}`).join('、')}。`
+          : '。';
+      const deptPart = dept ? `${dept}` : '初诊';
+      if (/预约/.test(clean)) return `${clean}${slotPart}`;
+      return `您好，因出现以下症状希望预约${deptPart}：${clean}${slotPart}`;
+    }
+    if (input.field === 'consult_memo') {
+      return `主要症状与经过：${clean}。麻烦医生今天为我诊察。`;
+    }
+    return /就诊|预约|看诊/.test(clean) ? `${clean}。` : `${clean}，希望预约医生就诊咨询。`;
+  }
+
+  if (locale === 'yue-Hant-HK') {
+    const clean = raw.replace(/[。．.!！?？、,\s]+$/, '');
+    if (input.field === 'intent') {
+      const slotPart =
+        slots.length > 0
+          ? `。希望應診時間：${slots.map((s, idx) => `第${idx + 1}選擇：${s}`).join('、')}。`
+          : '。';
+      const deptPart = dept ? `${dept}` : '初診';
+      if (/預約/.test(clean)) return `${clean}${slotPart}`;
+      return `你好，因為有以下症狀想預約睇${deptPart}：${clean}${slotPart}`;
+    }
+    if (input.field === 'consult_memo') {
+      return `主要症狀及經過：${clean}。唔該醫生今日幫我檢查。`;
+    }
+    return /求診|預約|睇醫生/.test(clean) ? `${clean}。` : `${clean}，希望預約醫生求診。`;
+  }
+
+  if (locale === 'ko-KR') {
+    const clean = raw.replace(/[。．.!！?？、,\s]+$/, '');
+    if (input.field === 'intent') {
+      const slotPart =
+        slots.length > 0
+          ? ` 희망 진료 일시: ${slots.map((s, idx) => `${idx + 1}순위 ${s}`).join(', ')}.`
+          : '';
+      const deptPart = dept ? `${dept} ` : '';
+      if (/예약/.test(clean)) return `${clean}.${slotPart}`.trim();
+      return `다음 증상으로 ${deptPart}초진 예약을 부탁드립니다: ${clean}.${slotPart}`.trim();
+    }
+    if (input.field === 'consult_memo') {
+      return `주요 증상 및 경과: ${clean}. 오늘 진찰 잘 부탁드립니다.`;
+    }
+    return /진료|예약|상담/.test(clean) ? `${clean}.` : `${clean} 증상이 있어 진료 상담을 희망합니다.`;
+  }
+
+  if (locale === 'fr-FR') {
+    const clean = raw.replace(/[.!?,;\s]+$/, '');
+    if (input.field === 'intent') {
+      const slotPart =
+        slots.length > 0
+          ? ` Créneaux souhaités : ${slots.map((s, idx) => `(${idx + 1}) ${s}`).join(', ')}.`
+          : '';
+      const deptPart = dept ? ` (${dept})` : '';
+      if (/rendez-vous|réserver/i.test(clean)) return `${clean}.${slotPart}`.trim();
+      return `Je souhaiterais prendre un premier rendez-vous${deptPart} pour les symptômes suivants : ${clean}.${slotPart}`.trim();
+    }
+    if (input.field === 'consult_memo') {
+      return `Symptômes et évolution : ${clean}. Merci pour votre consultation aujourd’hui.`;
+    }
+    return /rendez-vous|consulter/i.test(clean)
+      ? `${clean}.`
+      : `Je présente les symptômes suivants : ${clean}, et je souhaiterais consulter un médecin.`;
+  }
 
   if (input.userLanguage === 'en') {
     const baseEn = normalizeColloquialEn(raw).replace(/[.!?,;\s]+$/, '');
@@ -97,7 +173,7 @@ export function polishDraftLocally(input: DraftPolishInput): string {
   if (input.field === 'intent') {
     const slotSuffix =
       slots.length > 0 && !slots.some((slot) => baseJa.includes(slot))
-        ? `。希望日時は${slots.map((slot, idx) => `第${idx + 1}希望が${slot}`).join('、')}です`
+        ? `。${formatJapanesePreferredTimesSentence(slots)}`
         : '';
 
     if (/初診予約したい|予約したい|予約を取りたい/.test(baseJa)) {

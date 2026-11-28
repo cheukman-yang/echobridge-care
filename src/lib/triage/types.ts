@@ -93,6 +93,7 @@ export const CLIENT_QUICK_SYMPTOM_TAGS: readonly QuickSymptomTagItem[] = [
       'cmn-Hans-CN': '发烧／畏寒',
       'yue-Hant-HK': '發燒／發冷',
       'ko-KR': '발열 · 오한',
+      'fr-FR': 'Fièvre / Frissons',
     },
   },
   {
@@ -104,6 +105,7 @@ export const CLIENT_QUICK_SYMPTOM_TAGS: readonly QuickSymptomTagItem[] = [
       'cmn-Hans-CN': '嗓子疼／咽喉痛',
       'yue-Hant-HK': '喉嚨痛',
       'ko-KR': '인후통 · 목 아픔',
+      'fr-FR': 'Mal de gorge',
     },
   },
   {
@@ -115,6 +117,7 @@ export const CLIENT_QUICK_SYMPTOM_TAGS: readonly QuickSymptomTagItem[] = [
       'cmn-Hans-CN': '咳嗽／有痰',
       'yue-Hant-HK': '咳嗽／有痰',
       'ko-KR': '기침 · 가래',
+      'fr-FR': 'Toux / Rhume',
     },
   },
   {
@@ -126,6 +129,7 @@ export const CLIENT_QUICK_SYMPTOM_TAGS: readonly QuickSymptomTagItem[] = [
       'cmn-Hans-CN': '皮疹／皮肤发红',
       'yue-Hant-HK': '紅疹／皮膚紅痕',
       'ko-KR': '발진 · 피부 붉어짐',
+      'fr-FR': 'Éruption / Rougeur cutanée',
     },
   },
   {
@@ -137,6 +141,7 @@ export const CLIENT_QUICK_SYMPTOM_TAGS: readonly QuickSymptomTagItem[] = [
       'cmn-Hans-CN': '腹痛／胃痛',
       'yue-Hant-HK': '肚痛／胃痛',
       'ko-KR': '복통 · 위통',
+      'fr-FR': 'Douleur abdominale',
     },
   },
   {
@@ -148,6 +153,7 @@ export const CLIENT_QUICK_SYMPTOM_TAGS: readonly QuickSymptomTagItem[] = [
       'cmn-Hans-CN': '头痛',
       'yue-Hant-HK': '頭痛',
       'ko-KR': '두통',
+      'fr-FR': 'Maux de tête',
     },
   },
   {
@@ -159,6 +165,7 @@ export const CLIENT_QUICK_SYMPTOM_TAGS: readonly QuickSymptomTagItem[] = [
       'cmn-Hans-CN': '恶心／腹泻',
       'yue-Hant-HK': '作嘔／肚痾',
       'ko-KR': '구역질 · 설사',
+      'fr-FR': 'Nausées / Diarrhée',
     },
   },
   {
@@ -170,6 +177,7 @@ export const CLIENT_QUICK_SYMPTOM_TAGS: readonly QuickSymptomTagItem[] = [
       'cmn-Hans-CN': '头晕／眩晕',
       'yue-Hant-HK': '頭暈',
       'ko-KR': '어지럼증',
+      'fr-FR': 'Vertiges',
     },
   },
   {
@@ -181,6 +189,7 @@ export const CLIENT_QUICK_SYMPTOM_TAGS: readonly QuickSymptomTagItem[] = [
       'cmn-Hans-CN': '⚠️ 剧烈胸痛',
       'yue-Hant-HK': '⚠️ 心口劇痛',
       'ko-KR': '⚠️ 심한 가슴 통증',
+      'fr-FR': '⚠️ Douleur thoracique intense',
     },
   },
   {
@@ -192,6 +201,7 @@ export const CLIENT_QUICK_SYMPTOM_TAGS: readonly QuickSymptomTagItem[] = [
       'cmn-Hans-CN': '⚠️ 呼吸困难',
       'yue-Hant-HK': '⚠️ 唞唔到氣／呼吸困難',
       'ko-KR': '⚠️ 호흡곤란',
+      'fr-FR': '⚠️ Difficulté respiratoire',
     },
   },
 ] as const;

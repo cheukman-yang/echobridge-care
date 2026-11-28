@@ -10,22 +10,29 @@ const SandboxTurnSchema = z.object({
   origin: z.enum(['greeting', 'suggestion', 'polished', 'typed', 'quick_phrase']).optional(),
 });
 
+const SupportedLocaleSchema = z
+  .enum(['ja-JP', 'en-US', 'cmn-Hans-CN', 'yue-Hant-HK', 'ko-KR', 'fr-FR'])
+  .optional();
+
 const RequestSchema = z.discriminatedUnion('action', [
   z.object({
     action: z.literal('turn'),
     intent: z.string().max(500).default(''),
     history: z.array(SandboxTurnSchema).max(40).default([]),
     userLanguage: z.enum(['ja', 'en']).default('ja'),
+    userLocale: SupportedLocaleSchema,
   }),
   z.object({
     action: z.literal('polish'),
     text: z.string().trim().min(1).max(400),
     userLanguage: z.enum(['ja', 'en']).default('ja'),
+    userLocale: SupportedLocaleSchema,
   }),
   z.object({
     action: z.literal('summary'),
     intent: z.string().max(500).default(''),
     history: z.array(SandboxTurnSchema).max(60).default([]),
+    userLocale: SupportedLocaleSchema,
   }),
 ]);
 
@@ -44,6 +51,7 @@ export async function POST(request: Request) {
         intent: data.intent,
         history: data.history,
         userLanguage: data.userLanguage,
+        userLocale: data.userLocale,
       });
       return NextResponse.json(response);
     }
@@ -52,6 +60,7 @@ export async function POST(request: Request) {
       const polished = await service.polishPatientConsultInput({
         text: data.text,
         userLanguage: data.userLanguage,
+        userLocale: data.userLocale,
         history: [],
       });
       return NextResponse.json(polished);
@@ -60,6 +69,7 @@ export async function POST(request: Request) {
     const summary = await service.extractSandboxAppointment({
       intent: data.intent,
       history: data.history,
+      userLocale: data.userLocale,
     });
     return NextResponse.json(summary);
   } catch {

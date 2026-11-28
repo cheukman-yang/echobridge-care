@@ -525,5 +525,102 @@ describe('EchoBridge Care サービス・スタンドアロン即時フォール
       ),
     ).toBe(true);
   });
+
+  it('広東語（yue-Hant-HK）・フランス語（fr-FR）等6言語の診察要約で、患者言語欄は選択言語、JP欄は純粋な日本語訳になる（英語混入・広東語原文のJP混入ゼロ）', async () => {
+    const fixedNow = () => new Date('2026-11-12T03:00:00Z');
+    const service = createCareAiService(createOfflineRunner(), fixedNow);
+
+    // 1. 広東語（yue-Hant-HK）の患者入力整形と診察後サマリー
+    const polishedHk = await service.polishPatientConsultInput({
+      text: '尋晚開始發燒38.2度同喉嚨痛，無藥物敏感',
+      history: [],
+      userLanguage: 'en',
+      userLocale: 'yue-Hant-HK',
+      doctorLanguage: 'ja',
+    });
+    expect(polishedHk.japaneseMedicalText).toMatch(/[\u3040-\u30ff]/);
+    expect(polishedHk.japaneseMedicalText).toContain('発熱と喉の痛み');
+    expect(polishedHk.japaneseMedicalText).not.toContain('尋晚');
+    expect(polishedHk.englishText).toContain('尋晚開始發燒38.2度同喉嚨痛');
+
+    const summaryHk = await service.summarizeConsultation({
+      turns: [
+        {
+          id: 'p1',
+          speaker: 'patient',
+          japaneseText: polishedHk.japaneseMedicalText,
+          englishText: polishedHk.englishText,
+          rawInput: '尋晚開始發燒38.2度同喉嚨痛，無藥物敏感',
+          timestamp: '2026-11-12T03:00:00Z',
+        },
+        {
+          id: 'd1',
+          speaker: 'doctor',
+          japaneseText:
+            '喉の奥が少し赤くなっていますね。炎症を抑えるお薬と解熱鎮痛薬を5日分処方します。水分をしっかり摂って安静にし、2週間後の午前10時に再受診してください。',
+          englishText:
+            '喉嚨後面有少少紅腫發炎。我會開5日消炎藥同退燒止痛藥畀你。請多飲水同休息，並喺2個星期後朝早10點返嚟覆診。',
+          timestamp: '2026-11-12T03:02:00Z',
+        },
+      ],
+      chiefComplaint: '尋晚開始發燒38.2度同喉嚨痛，無藥物敏感',
+      clinicName: SANDBOX_CLINIC.name,
+      userLanguage: 'en',
+      userLocale: 'yue-Hant-HK',
+      doctorLanguage: 'ja',
+    });
+
+    // JP欄（chiefComplaint / diagnosticPoints / prescriptionsAndInstructions）は純粋な日本語で、広東語原文「尋晚」「唔」を含まない
+    expect(summaryHk.chiefComplaint).toMatch(/[\u3040-\u30ff]/);
+    expect(summaryHk.chiefComplaint).not.toContain('尋晚');
+    expect(summaryHk.diagnosticPoints.some((s) => s.startsWith('主訴：'))).toBe(true);
+    expect(summaryHk.diagnosticPoints.some((s) => s.startsWith('所見：'))).toBe(true);
+
+    // HK欄（*En）は自然な広東語見出し・本文であり、英語の Chief Complaint / Findings / Prescription を含まない
+    const diagHkJoined = (summaryHk.diagnosticPointsEn ?? []).join(' ');
+    const rxHkJoined = (summaryHk.prescriptionsAndInstructionsEn ?? []).join(' ');
+    expect(summaryHk.chiefComplaintEn).toContain('尋晚開始發燒38.2度同喉嚨痛');
+    expect(diagHkJoined).toContain('主要症狀：');
+    expect(diagHkJoined).toContain('檢查所見：');
+    expect(diagHkJoined).not.toContain('Chief Complaint');
+    expect(diagHkJoined).not.toContain('Findings:');
+    expect(rxHkJoined).toContain('處方藥物：');
+    expect(rxHkJoined).toContain('護理及休息指示：');
+    expect(rxHkJoined).not.toContain('Prescription:');
+
+    // 2. フランス語（fr-FR）の診察後サマリー
+    const summaryFr = await service.summarizeConsultation({
+      turns: [
+        {
+          id: 'p1',
+          speaker: 'patient',
+          japaneseText: '昨夜から38.0度の発熱と咽頭痛があります。薬物・食物アレルギーはございません。',
+          englishText: 'Fièvre à 38,0 °C et mal de gorge depuis hier soir. Aucune allergie.',
+          timestamp: '2026-11-12T03:00:00Z',
+        },
+        {
+          id: 'd1',
+          speaker: 'doctor',
+          japaneseText: '喉が少し赤くなっていますね。解熱鎮痛薬を5日分処方します。',
+          englishText: 'Votre gorge est légèrement rouge. Je vous prescris un antipyrétique pour 5 jours.',
+          timestamp: '2026-11-12T03:02:00Z',
+        },
+      ],
+      chiefComplaint: 'Fièvre à 38,0 °C et mal de gorge depuis hier soir',
+      clinicName: SANDBOX_CLINIC.name,
+      userLanguage: 'en',
+      userLocale: 'fr-FR',
+      doctorLanguage: 'ja',
+    });
+
+    const diagFrJoined = (summaryFr.diagnosticPointsEn ?? []).join(' ');
+    const rxFrJoined = (summaryFr.prescriptionsAndInstructionsEn ?? []).join(' ');
+    expect(summaryFr.chiefComplaint).toMatch(/[\u3040-\u30ff]/);
+    expect(diagFrJoined).toContain('Motif principal :');
+    expect(diagFrJoined).toContain('Constatations :');
+    expect(rxFrJoined).toContain('Prescription : Antipyrétique');
+    expect(diagFrJoined).not.toContain('Chief Complaint');
+  });
 });
+
 

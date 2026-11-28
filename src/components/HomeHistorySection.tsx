@@ -24,6 +24,7 @@ import {
 import { CONSULT_PATH } from '@/lib/careTypes';
 import type { SavedConsultationRecord, SavedReservationRecord } from '@/lib/careTypes';
 import { requestConsultReset } from '@/lib/homeReset';
+import { getSharedUiCopy } from '@/lib/multilingual6Copy';
 import { buttonClass, cx } from './ui';
 
 export interface RebookingHandoffPayload {
@@ -42,8 +43,9 @@ type UnifiedPreviewItem =
   | { kind: 'reservation'; createdAt: string; record: SavedReservationRecord };
 
 export function HomeHistorySection({ onStartRebooking }: HomeHistorySectionProps) {
-  const { userLanguage } = useUserLanguage();
+  const { userLanguage, userLocale } = useUserLanguage();
   const isEn = userLanguage === 'en';
+  const sharedCopy = getSharedUiCopy(userLocale);
   const [isExpanded, setIsExpanded] = useState(false);
 
   const savedConsultations = useSyncExternalStore(
@@ -83,7 +85,13 @@ export function HomeHistorySection({ onStartRebooking }: HomeHistorySectionProps
   const formatRecordDate = (iso: string) => {
     const parsed = new Date(iso);
     if (Number.isNaN(parsed.getTime())) return iso.slice(0, 10);
-    return parsed.toLocaleDateString(isEn ? 'en-US' : 'ja-JP', {
+    const intlLocale =
+      userLocale === 'cmn-Hans-CN'
+        ? 'zh-CN'
+        : userLocale === 'yue-Hant-HK'
+        ? 'zh-HK'
+        : userLocale;
+    return parsed.toLocaleDateString(intlLocale, {
       month: 'short',
       day: 'numeric',
     });
@@ -101,20 +109,14 @@ export function HomeHistorySection({ onStartRebooking }: HomeHistorySectionProps
           className="flex items-center gap-1.5 text-[13px] font-bold text-ink"
         >
           <ClipboardList className="size-4 shrink-0 text-voice-strong" aria-hidden />
-          <span>
-            {isEn
-              ? '📋 Past Bookings & Consultation Records (Saved Locally)'
-              : '📋 過去の予約・受診記録（端末ローカル保存）'}
-          </span>
+          <span>{sharedCopy.historyHeading}</span>
         </h2>
 
         <span
           data-testid="hub-history-counts"
           className="rounded-full border border-line bg-canvas px-2.5 py-0.5 text-[11px] font-bold text-ink-2"
         >
-          {isEn
-            ? `Bookings ${savedReservations.length} · Consults ${savedConsultations.length}`
-            : `予約 ${savedReservations.length}件・受診 ${savedConsultations.length}件`}
+          {sharedCopy.historyCounts(savedReservations.length, savedConsultations.length)}
         </span>
       </div>
 
@@ -123,9 +125,7 @@ export function HomeHistorySection({ onStartRebooking }: HomeHistorySectionProps
           data-testid="hub-history-empty"
           className="mt-1.5 text-[12px] leading-relaxed text-ink-2"
         >
-          {isEn
-            ? 'No local history yet. Completed bookings and consultation summaries are saved strictly in this browser for 1-tap follow-up.'
-            : 'まだ履歴はありません。予約通話や対面診察を完了すると、このブラウザ内（localStorage）だけに安全保存され、ここから確認・引き継ぎができます。'}
+          {sharedCopy.historyEmpty}
         </p>
       ) : (
         <div className="mt-2.5 space-y-2.5">
@@ -142,12 +142,8 @@ export function HomeHistorySection({ onStartRebooking }: HomeHistorySectionProps
                 <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-ink-2">
                   <span className="rounded bg-voice-soft px-1.5 py-0.5 font-bold text-voice-strong">
                     {latestItem.kind === 'consultation'
-                      ? isEn
-                        ? 'Latest Consult'
-                        : '直近の受診記録'
-                      : isEn
-                      ? 'Latest Booking'
-                      : '直近の予約記録'}
+                      ? sharedCopy.historyLatestConsult
+                      : sharedCopy.historyLatestBooking}
                   </span>
                   <span>{formatRecordDate(latestItem.createdAt)}</span>
                   <span className="truncate font-medium text-ink">
@@ -174,13 +170,7 @@ export function HomeHistorySection({ onStartRebooking }: HomeHistorySectionProps
                 )}
               >
                 <span>
-                  {isExpanded
-                    ? isEn
-                      ? 'Close'
-                      : '閉じる'
-                    : isEn
-                    ? 'Details & Handoff'
-                    : '確認・引き継ぎ'}
+                  {isExpanded ? sharedCopy.historyCloseBtn : sharedCopy.historyDetailsBtn}
                 </span>
                 {isExpanded ? (
                   <ChevronUp className="size-3.5" aria-hidden />
@@ -200,9 +190,7 @@ export function HomeHistorySection({ onStartRebooking }: HomeHistorySectionProps
               {savedConsultations.length > 0 && (
                 <div className="space-y-2">
                   <p className="text-[11px] font-bold text-ink-2">
-                    {isEn
-                      ? `🩺 Consultation Summaries & Prescriptions (${savedConsultations.length})`
-                      : `🩺 診察要約・処方内容（${savedConsultations.length}件）`}
+                    {sharedCopy.historyConsultListHeading(savedConsultations.length)}
                   </p>
                   {savedConsultations.map((rec) => {
                     const complaint =
@@ -233,9 +221,7 @@ export function HomeHistorySection({ onStartRebooking }: HomeHistorySectionProps
                           </div>
                           <button
                             type="button"
-                            aria-label={
-                              isEn ? 'Delete consultation record' : 'この受診記録を削除'
-                            }
+                            aria-label={sharedCopy.historyDeleteConsultAria}
                             onClick={() => deleteConsultationRecord(rec.id)}
                             className="rounded-md p-1.5 text-ink-2 hover:bg-danger-soft hover:text-danger-strong"
                           >
@@ -246,7 +232,7 @@ export function HomeHistorySection({ onStartRebooking }: HomeHistorySectionProps
                         <div className="space-y-1.5 rounded-lg border border-line bg-surface px-3 py-2 text-[12px]">
                           <div>
                             <p className="font-bold text-voice-strong">
-                              {isEn ? 'Diagnostic Points' : '診断・診察のポイント'}
+                              {sharedCopy.historyDiagnosticPoints}
                             </p>
                             <ul className="list-disc space-y-0.5 pl-4 text-ink">
                               {diagnosticPoints.map((pt, idx) => (
@@ -256,7 +242,7 @@ export function HomeHistorySection({ onStartRebooking }: HomeHistorySectionProps
                           </div>
                           <div>
                             <p className="font-bold text-voice-strong">
-                              {isEn ? 'Prescriptions & Instructions' : '処方・今後の指示'}
+                              {sharedCopy.historyPrescriptions}
                             </p>
                             <ul className="list-disc space-y-0.5 pl-4 text-ink">
                               {prescriptions.map((pr, idx) => (
@@ -274,9 +260,7 @@ export function HomeHistorySection({ onStartRebooking }: HomeHistorySectionProps
                               onStartRebooking({
                                 clinicName: rec.clinicName,
                                 clinicAddress: rec.clinicAddress,
-                                symptomsMemo: isEn
-                                  ? `Follow-up visit regarding: ${complaint}`
-                                  : `前回受診（${complaint}）の経過・再診予約をお願いしたいです`,
+                                symptomsMemo: sharedCopy.historyRebookConsultMemo(complaint),
                               })
                             }
                             className={buttonClass(
@@ -286,7 +270,7 @@ export function HomeHistorySection({ onStartRebooking }: HomeHistorySectionProps
                             )}
                           >
                             <Phone className="size-3.5 shrink-0" aria-hidden />
-                            <span>{isEn ? 'Re-book Call' : '再診予約へ'}</span>
+                            <span>{sharedCopy.historyRebookConsultBtn}</span>
                           </button>
                           <Link
                             href={CONSULT_PATH}
@@ -305,7 +289,7 @@ export function HomeHistorySection({ onStartRebooking }: HomeHistorySectionProps
                             )}
                           >
                             <Stethoscope className="size-3.5 shrink-0" aria-hidden />
-                            <span>{isEn ? 'To Consult' : '対面診察へ'}</span>
+                            <span>{sharedCopy.historyToConsultBtn}</span>
                           </Link>
                         </div>
                       </div>
@@ -318,9 +302,7 @@ export function HomeHistorySection({ onStartRebooking }: HomeHistorySectionProps
               {savedReservations.length > 0 && (
                 <div className="space-y-2">
                   <p className="text-[11px] font-bold text-ink-2">
-                    {isEn
-                      ? `🏥 Saved Phone Bookings (${savedReservations.length})`
-                      : `🏥 電話予約の記録（${savedReservations.length}件）`}
+                    {sharedCopy.historyBookingListHeading(savedReservations.length)}
                   </p>
                   {savedReservations.map((rec) => {
                     const displayClinic =
@@ -336,7 +318,7 @@ export function HomeHistorySection({ onStartRebooking }: HomeHistorySectionProps
                             <p className="text-[12px] font-bold text-ink">{displayClinic}</p>
                             {(rec.date || rec.startTime) && (
                               <p className="text-[11px] font-medium text-voice-strong">
-                                {isEn ? 'Booked:' : '予約日時:'} {rec.date ?? ''}{' '}
+                                {sharedCopy.historyBookedPrefix} {rec.date ?? ''}{' '}
                                 {rec.startTime ?? ''}
                               </p>
                             )}
@@ -346,7 +328,7 @@ export function HomeHistorySection({ onStartRebooking }: HomeHistorySectionProps
                           </div>
                           <button
                             type="button"
-                            aria-label={isEn ? 'Delete booking record' : 'この予約記録を削除'}
+                            aria-label={sharedCopy.historyDeleteBookingAria}
                             onClick={() => deleteReservationRecord(rec.id)}
                             className="rounded-md p-1.5 text-ink-2 hover:bg-danger-soft hover:text-danger-strong"
                           >
@@ -373,7 +355,7 @@ export function HomeHistorySection({ onStartRebooking }: HomeHistorySectionProps
                             )}
                           >
                             <Phone className="size-3.5 shrink-0" aria-hidden />
-                            <span>{isEn ? 'Re-book Call' : '再予約へ'}</span>
+                            <span>{sharedCopy.historyRebookBookingBtn}</span>
                           </button>
                           <Link
                             href={CONSULT_PATH}
@@ -393,7 +375,7 @@ export function HomeHistorySection({ onStartRebooking }: HomeHistorySectionProps
                             )}
                           >
                             <Stethoscope className="size-3.5 shrink-0" aria-hidden />
-                            <span>{isEn ? 'To Consult' : '対面診察へ'}</span>
+                            <span>{sharedCopy.historyToConsultBtn}</span>
                           </Link>
                         </div>
                       </div>

@@ -4,23 +4,42 @@ import { Bot, Sparkles } from 'lucide-react';
 import { useUserLanguage } from '@/contexts/UserLanguageContext';
 import { isMockAi } from '@/lib/aiMeta';
 import type { AiMeta } from '@/lib/aiMeta';
+import { getSharedUiCopy } from '@/lib/multilingual6Copy';
+import type { SupportedLocale } from '@/lib/userLanguage';
 import { cx } from './ui';
 
 interface CareAiModeBadgeProps {
   ai: AiMeta | null | undefined;
   compact?: boolean;
   className?: string;
+  languageOverride?: 'ja' | 'en';
+  localeOverride?: SupportedLocale;
 }
 
 /**
  * `/api/clinic-search`・`/api/sandbox-reception`・`/api/consult` の応答ソース（gemini / fallback）を
  * 画面上部のステータス付近にコンパクトに表示する動作モードバッジ。
  */
-export function CareAiModeBadge({ ai, compact = false, className }: CareAiModeBadgeProps) {
-  const { userLanguage } = useUserLanguage();
+export function CareAiModeBadge({
+  ai,
+  compact = false,
+  className,
+  languageOverride,
+  localeOverride,
+}: CareAiModeBadgeProps) {
+  const { userLocale } = useUserLanguage();
   if (!ai) return null;
 
-  const isEn = userLanguage === 'en';
+  const effectiveLocale: SupportedLocale =
+    localeOverride ??
+    (languageOverride === 'ja'
+      ? 'ja-JP'
+      : languageOverride === 'en'
+      ? userLocale === 'ja-JP'
+        ? 'en-US'
+        : userLocale
+      : userLocale);
+  const sharedCopy = getSharedUiCopy(effectiveLocale);
   const isLiveGemini = ai.source === 'gemini' && !isMockAi(ai);
 
   return (
@@ -41,15 +60,7 @@ export function CareAiModeBadge({ ai, compact = false, className }: CareAiModeBa
       ) : (
         <Bot className="size-3 shrink-0 text-ink-2" aria-hidden />
       )}
-      <span>
-        {isLiveGemini
-          ? isEn
-            ? 'Gemini AI Active'
-            : 'Gemini AI 応答中'
-          : isEn
-          ? 'Local Demo Mode (No API Key)'
-          : 'ローカルデモ応答（APIキー不要）'}
-      </span>
+      <span>{isLiveGemini ? sharedCopy.aiGeminiActive : sharedCopy.aiLocalDemo}</span>
     </span>
   );
 }

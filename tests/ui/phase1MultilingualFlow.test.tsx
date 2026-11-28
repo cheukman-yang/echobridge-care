@@ -31,33 +31,42 @@ describe('Phase 1 UI統合検証：5言語ヘッダー切替・Step 0 マルチ�
     vi.unstubAllGlobals();
   });
 
-  it('上部ヘッダーから5言語（ja-JP / en-US / cmn-Hans-CN / yue-Hant-HK / ko-KR）をワンタップで切り替えられる', () => {
+  it('スタート画面の6言語カードおよびウィザード内の上部ヘッダーから6言語（ja-JP / en-US / cmn-Hans-CN / yue-Hant-HK / ko-KR / fr-FR）をワンタップで切り替えられる', () => {
     render(<EchoBridgeCareHomePage />);
 
-    const switcher = screen.getByTestId('header-locale-switcher');
-    expect(switcher).toBeTruthy();
+    // 初期スタート画面では重複する上部ヘッダー言語バーは非表示で、中央6言語カードが機能する
+    expect(screen.queryByTestId('header-locale-switcher')).toBeNull();
 
     // 简体中文・普通话
-    fireEvent.click(screen.getByTestId('header-locale-cmn-Hans-CN'));
+    fireEvent.click(screen.getByTestId('lang-option-cmn-Hans-CN'));
     expect(screen.getByTestId('hub-card-triage').textContent).toContain(
-      'AI多模态症状分诊',
+      '下一步：进入 AI 症状分诊',
     );
 
     // 繁體中文・廣東話（簡体字と厳密に分離された広東語表記）
-    fireEvent.click(screen.getByTestId('header-locale-yue-Hant-HK'));
+    fireEvent.click(screen.getByTestId('lang-option-yue-Hant-HK'));
     expect(screen.getByTestId('hub-card-triage').textContent).toContain(
-      'AI多模態症狀分流',
+      '下一步：進入 AI 症狀分流',
     );
 
     // 한국어
-    fireEvent.click(screen.getByTestId('header-locale-ko-KR'));
+    fireEvent.click(screen.getByTestId('lang-option-ko-KR'));
     expect(screen.getByTestId('hub-card-triage').textContent).toContain(
-      'AI 멀티모달 증상 트리아지',
+      '다음: AI 증상 트리아지로 진행',
     );
 
-    // 日本語へ戻す
-    fireEvent.click(screen.getByTestId('header-locale-ja-JP'));
+    // Français
+    fireEvent.click(screen.getByTestId('lang-option-fr-FR'));
     expect(screen.getByTestId('hub-card-triage').textContent).toContain(
+      'Suivant : Passer au triage IA',
+    );
+
+    // Step 0 へ進むと上部ヘッダーのコンパクト6言語スイッチャーが表示され、その場でも即座に言語切替できる
+    fireEvent.click(screen.getByTestId('hub-card-triage'));
+    expect(screen.getByTestId('header-locale-switcher')).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId('header-locale-ja-JP'));
+    expect(screen.getByTestId('wizard-step-0').textContent).toContain(
       'AIマルチモーダル症状トリアージ',
     );
   });
@@ -117,10 +126,14 @@ describe('Phase 1 UI統合検証：5言語ヘッダー切替・Step 0 マルチ�
     render(<EchoBridgeCareHomePage />);
 
     // 広東語を選択して Step 0 を開く
-    fireEvent.click(screen.getByTestId('header-locale-yue-Hant-HK'));
+    fireEvent.click(screen.getByTestId('lang-option-yue-Hant-HK'));
     fireEvent.click(screen.getByTestId('hub-card-triage'));
 
     expect(screen.getByTestId('wizard-step-0')).toBeTruthy();
+    // Step 0 には希望エリア入力や日時入力が混在していないこと（完全分離）
+    expect(screen.queryByTestId('step0-area-input')).toBeNull();
+    expect(screen.queryByTestId('step0-origin-input')).toBeNull();
+
     // 画面下部の医療非診断免責事項が必ず明記されていること
     expect(screen.getByTestId('triage-disclaimer').textContent).toContain(
       '本機能は医療診断・病名の特定を行うものではなく、公的緊急度判定基準に基づく受診目安の案内です',
@@ -150,7 +163,7 @@ describe('Phase 1 UI統合検証：5言語ヘッダー切替・Step 0 マルチ�
     expect(screen.getByTestId('emergency-card-user').textContent).toContain('白車');
   });
 
-  it('Step 0 分岐B（通常受診＋画像添付）➔ Step 1 スマート病院検索（最短/今日中/曜日指定・電話番号表示）➔ Step 3 予約確認へシームレスに引き継ぐ', async () => {
+  it('Step 0 分岐B（通常受診専用画面）➔ Step 1（現在地GPS・希望エリア・希望日時）➔ スマート病院検索（電話番号表示）➔ Step 3 予約確認へシームレスに引き継ぐ', async () => {
     const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
       if (url.includes('/api/triage')) {
         return new Response(
@@ -238,7 +251,7 @@ describe('Phase 1 UI統合検証：5言語ヘッダー切替・Step 0 マルチ�
     render(<EchoBridgeCareHomePage />);
 
     // 简体中文・普通话 に切り替えて Step 0 へ
-    fireEvent.click(screen.getByTestId('header-locale-cmn-Hans-CN'));
+    fireEvent.click(screen.getByTestId('lang-option-cmn-Hans-CN'));
     fireEvent.click(screen.getByTestId('hub-card-triage'));
 
     fireEvent.click(screen.getByTestId('step0-fill-standard-button'));
@@ -257,39 +270,89 @@ describe('Phase 1 UI統合検証：5言語ヘッダー切替・Step 0 マルチ�
       );
     });
 
-    // Step 1 スマート病院検索へ進む
+    // Step 0 から独立した Step 1（現在地GPS・希望エリア・希望日時画面）へ進むこと
     fireEvent.click(screen.getByTestId('triage-proceed-step1-button'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('wizard-step-1')).toBeTruthy();
+      expect(screen.getByTestId('step1-grounding-badge').textContent).toContain(
+        'MHLW-7119-104',
+      );
+      expect(screen.getByTestId('use-gps-button')).toBeTruthy();
+      expect(screen.getByTestId('unified-preferred-timing-section')).toBeTruthy();
+    });
+
+    // 駅名プリセットチップを選択してスマート病院検索を実行
+    fireEvent.click(screen.getByTestId('area-preset-chip-0'));
+    fireEvent.click(screen.getByTestId('wizard-step1-next'));
 
     await waitFor(() => {
       expect(screen.getByTestId('wizard-step-2')).toBeTruthy();
       expect(screen.getByTestId('step2-grounding-badge').textContent).toContain(
         'MHLW-7119-104',
       );
+      expect(screen.getByTestId('step2-inherited-timing-badge')).toBeTruthy();
     });
 
-    // 電話番号・住所・診察時間が明示表示されていること
+    // Step 2 の重複フィルタは排除され、電話番号・住所・診察時間が明示表示されていること
+    expect(screen.queryByTestId('smart-places-time-filter')).toBeNull();
     expect(screen.getByTestId('clinic-phone-smart-derm-1').textContent).toContain(
       '03-5555-0199',
     );
-
-    // 曜日指定（日曜）ワンタップフィルタが動作すること
-    fireEvent.click(screen.getByTestId('time-filter-weekday'));
-    expect(screen.getByTestId('smart-weekday-chips')).toBeTruthy();
-    fireEvent.click(screen.getByTestId('weekday-chip-sun'));
-
-    await waitFor(() => {
-      expect(fetchMock).toHaveBeenCalledWith(
-        '/api/places',
-        expect.objectContaining({ method: 'POST' }),
-      );
-    });
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/places',
+      expect.objectContaining({ method: 'POST' }),
+    );
 
     // 模擬クリニックを選択して既存の Step 3 予約確認へシームレスに遷移すること
     fireEvent.click(screen.getByTestId('select-sandbox-clinic-button'));
     expect(screen.getByTestId('wizard-step-3')).toBeTruthy();
   });
 
-  it('Step 5 当日受診モード（トップ最上部常駐）：2言語受付提示カード（ja-JP + 選択言語）・持ち物チェック・筆談即答・埋め込みマップ・/consult導線が動作する', () => {
+  it('Step 1 統合日時セクション：最短・今日中・曜日指定（月〜日）と第1〜第3希望が1箇所に統合され、Step 2・Step 3 へ自動引き継がれる', async () => {
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.includes('/api/places')) {
+        const body = JSON.parse(String(init?.body ?? '{}')) as {
+          timeFilter?: string;
+          weekday?: string;
+        };
+        return new Response(
+          JSON.stringify({
+            source: 'mock_fallback',
+            resolvedSlotLabel: `指定星期${body.weekday}`,
+            appliedFilter: body.timeFilter,
+            places: [SANDBOX_CLINIC],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify({ available: false }), { status: 200 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<EchoBridgeCareHomePage />);
+    fireEvent.click(screen.getByTestId('lang-option-fr-FR'));
+    fireEvent.click(screen.getByTestId('hub-card-booking'));
+
+    expect(screen.getByTestId('unified-preferred-timing-section')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('time-filter-weekday'));
+    expect(screen.getByTestId('smart-weekday-chips')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('weekday-chip-sun'));
+
+    const slot0 = screen.getByTestId('preferred-slot-0') as HTMLInputElement;
+    expect(slot0.value).toContain('Dim');
+
+    fireEvent.click(screen.getByTestId('wizard-step1-next'));
+    await waitFor(() => {
+      expect(screen.getByTestId('wizard-step-2')).toBeTruthy();
+      expect(screen.getByTestId('step2-inherited-timing-badge').textContent).toContain('Dim');
+    });
+
+    fireEvent.click(screen.getByTestId('select-sandbox-clinic-button'));
+    expect(screen.getByTestId('wizard-step-3')).toBeTruthy();
+  });
+
+  it('Step 5 当日受診モード（トップ画面サブ導線）：2言語受付提示カード（ja-JP + 選択言語）・持ち物チェック・筆談即答・埋め込みマップ・/consult導線が動作する', () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async () =>
@@ -302,8 +365,8 @@ describe('Phase 1 UI統合検証：5言語ヘッダー切替・Step 0 マルチ�
 
     render(<EchoBridgeCareHomePage />);
 
-    // 韓国語（ko-KR）を選択し、最上部に常駐している当日受診モードを展開
-    fireEvent.click(screen.getByTestId('header-locale-ko-KR'));
+    // 韓国語（ko-KR）を選択し、当日受診カードを展開
+    fireEvent.click(screen.getByTestId('lang-option-ko-KR'));
     const step5Dock = screen.getByTestId('hub-step5-dock');
     expect(step5Dock).toBeTruthy();
 

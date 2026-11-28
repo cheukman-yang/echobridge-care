@@ -10,6 +10,9 @@ const RequestSchema = z.object({
     .optional(),
   preferredSlots: z.array(z.string().max(100)).max(3).optional(),
   userLanguage: z.enum(['ja', 'en']).default('ja'),
+  userLocale: z
+    .enum(['ja-JP', 'en-US', 'cmn-Hans-CN', 'yue-Hant-HK', 'ko-KR', 'fr-FR'])
+    .optional(),
 });
 
 export async function POST(request: Request) {
