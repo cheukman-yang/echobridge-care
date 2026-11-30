@@ -124,7 +124,71 @@ npm run dev
 
 ---
 
-## 4. 技術スタック ＆ 品質保証（Tech Stack & Verification）
+## 4. システムアーキテクチャ（System Architecture）
+
+EchoBridge Care は、**Google Cloud Run 上のステートレスな Next.js 16 アプリケーション**と**ブラウザ `localStorage` 完結のプライバシー設計**で構成されています。機微な医療情報を外部DBへ一切保存せず、Route Handlers から Vertex AI (Gemini API)・Google Places API (New)・音声APIを連携し、未設定時や障害時はローカルデモ応答やブラウザ標準音声へ自動フォールバックします。
+
+```mermaid
+flowchart TB
+    subgraph Browser["クライアント：ユーザーブラウザ（ステートレス／LocalStorage完結）"]
+        UI["Next.js 16 クライアントUI<br/>/ 病院検索・AI予約・トリアージ · /consult 180度対面診察 · /join"]
+        LS[("ブラウザ localStorage<br/>予約履歴・診察要約・登録文・6言語設定<br/>外部DBなし／端末内のみで完結")]
+        WebSpeech["Web Speech API (STT / TTS)<br/>SpeechRecognition / speechSynthesis<br/>ブラウザ標準音声入出力・自動フォールバック"]
+
+        UI <-->|"読み書き (useSyncExternalStore)"| LS
+        UI <-->|"音声入力 (STT) / 音声読み上げ (TTS)"| WebSpeech
+    end
+
+    subgraph DirectLinks["クライアント直接連携（OAuth不要）"]
+        GCal["Google Calendar<br/>ワンタップ予定登録URL<br/>初診予約・会話根拠に基づく再診予定"]
+        GMaps["Google Maps URLs<br/>経路案内・周辺地図"]
+    end
+
+    subgraph CloudRun["Google Cloud Run（ステートレス単一コンテナ・Port 8080）"]
+        NextApp["Next.js 16 App Router (server/index.ts)<br/>ステートレス Route Handlers・サーバーDB保存ゼロ<br/>タイムアウト保護＋ローカルデモ自動フォールバック"]
+        AiRoutes["AI・音声 API ルート<br/>/api/triage · /api/sandbox-reception · /api/consult<br/>/api/polish-draft · /api/stt · /api/tts"]
+        PlacesRoute["クリニック検索 API ルート<br/>/api/places · /api/clinic-search<br/>安全サンドボックス（外部PSTN実発信ゼロ）"]
+
+        NextApp --> AiRoutes
+        NextApp --> PlacesRoute
+    end
+
+    subgraph GoogleAPIs["外部 Google Cloud / Maps API"]
+        VertexAI["Vertex AI (Gemini API)<br/>@google/genai · Gemini 3.5 Flash Lite<br/>6言語トリアージ・表現整形・AI受付・診察要約"]
+        PlacesAPI["Google Places API (New)<br/>places:searchText ＋ GPS locationBias<br/>実在クリニック検索＋モックフォールバック"]
+        CloudSpeech["Google Cloud Speech（任意連携）<br/>Cloud STT / Cloud TTS (Chirp 3 HD)<br/>未設定・障害時は Web Speech API へ自動切替"]
+    end
+
+    UI <-->|"HTTPS / JSON（ステートレス）"| NextApp
+    UI -->|"直接URL生成（OAuth不要）"| GCal
+    UI -->|"直接URL生成（APIキー不要）"| GMaps
+
+    AiRoutes <-->|"Vertex AI ADC / APIキー (Zod検証)"| VertexAI
+    AiRoutes -.->|"任意クラウド音声処理"| CloudSpeech
+    PlacesRoute <-->|"HTTPS (FieldMask ＋ GPS)"| PlacesAPI
+
+    classDef client fill:#ecfeff,stroke:#0891b2,stroke-width:1.5px,color:#0f172a
+    classDef storage fill:#f0fdf4,stroke:#16a34a,stroke-width:1.5px,color:#0f172a
+    classDef cloudrun fill:#eef2ff,stroke:#4f46e5,stroke-width:1.5px,color:#0f172a
+    classDef gapi fill:#fff7ed,stroke:#ea580c,stroke-width:1.5px,color:#0f172a
+    classDef direct fill:#fefce8,stroke:#ca8a04,stroke-width:1.5px,color:#0f172a
+
+    class UI,WebSpeech client
+    class LS storage
+    class NextApp,AiRoutes,PlacesRoute cloudrun
+    class VertexAI,PlacesAPI,CloudSpeech gapi
+    class GCal,GMaps direct
+```
+
+- **ブラウザ `localStorage` 完結のステートレス設計**：予約記録・診察要約・登録文・6言語設定はすべて端末内ブラウザの `localStorage`（`useSyncExternalStore`）にのみ保存し、サーバー・外部データベースへの医療情報永続保存を行いません。
+- **Google Cloud Run 上の Next.js 16（App Router）**：単一コンテナ（`server/index.ts`・ポート `8080`）で SSR・各 Route Handlers（`/api/triage` `/api/places` `/api/sandbox-reception` `/api/consult` `/api/polish-draft` `/api/stt` `/api/tts`）・任意の WebSocket 通話リレー（`/ws/call`）をステートレスに配信します。
+- **Vertex AI (Gemini API) と即時フォールバック**：`@google/genai`（`gemini-3.5-flash-lite`・Vertex AI ADC または Gemini API キー）を Zod スキーマ検証・タイムアウト保護付きで呼び出し、未設定・障害時はローカル医療応答へ安全に切り替えます。
+- **Google Places API (New) と誤発信ゼロの模擬通話**：`places:searchText`（GPS `locationBias` 対応）で実在の近隣クリニックを検索しつつ、予約通話はすべてブラウザ内AIサンドボックスで完結させて実電話（PSTN）への誤発信を防ぎます。
+- **Web Speech API (STT/TTS) ＆ OAuth不要の Google Calendar / Maps 連携**：ブラウザ標準の **Web Speech API**（`SpeechRecognition` / `speechSynthesis`）と任意連携の Cloud STT/TTS をシームレスに切り替え、**Google Calendar**・**Google Maps** はクライアント生成の直接URLでワンタップ連携します。
+
+---
+
+## 5. 技術スタック ＆ 品質保証（Tech Stack & Verification）
 
 ### 技術スタック
 | レイヤー | 採用技術 |
@@ -154,7 +218,7 @@ npm run build
 
 ---
 
-## 5. 実AI連携・デプロイ設定（任意）
+## 6. 実AI連携・デプロイ設定（任意）
 
 本アプリは環境変数なしでもローカルデモ応答モードでそのまま動作します。実環境の **Gemini API** や **Google Cloud Text-to-Speech** を有効にする場合は、プロジェクト直下に `.env.local`（または `.env`）を作成してください。
 
@@ -183,7 +247,7 @@ NODE_ENV=production npm start
 
 ---
 
-## 6. ディレクトリ構成（Project Structure）
+## 7. ディレクトリ構成（Project Structure）
 
 ```text
 echobridge-care/

@@ -124,7 +124,71 @@ Follow the **glowing teal action buttons (shimmer + subtle micro-vibration)** on
 
 ---
 
-## 4. Tech Stack & Verification
+## 4. System Architecture
+
+EchoBridge Care uses a **stateless, privacy-first architecture** hosted on **Google Cloud Run**. All sensitive patient data stays exclusively in the user's browser (`localStorage`) with zero external database persistence, while Next.js 16 Route Handlers orchestrate Vertex AI (Gemini), Google Places API (New), and optional Cloud Speech APIs with strict timeouts and deterministic local fallbacks.
+
+```mermaid
+flowchart TB
+    subgraph Browser["Client: User Browser (Stateless / LocalStorage-Complete)"]
+        UI["Next.js 16 Client UI<br/>/ Booking Wizard + Triage · /consult 180° Mode · /join"]
+        LS[("Browser localStorage<br/>Bookings · Consultations · Saved Phrases · 6-Lang Locale<br/>Zero Server DB / Device-Only Persistence")]
+        WebSpeech["Web Speech API (STT / TTS)<br/>SpeechRecognition / speechSynthesis<br/>Browser-Native Voice I/O + Auto-Fallback"]
+
+        UI <-->|"Read / Write (useSyncExternalStore)"| LS
+        UI <-->|"Voice Input (STT) / Speech Output (TTS)"| WebSpeech
+    end
+
+    subgraph DirectLinks["Direct Client-Side Links (Zero OAuth)"]
+        GCal["Google Calendar<br/>One-Tap Event URL<br/>Bookings + Evidence-Based Follow-Up"]
+        GMaps["Google Maps URLs<br/>Directions + Area Map"]
+    end
+
+    subgraph CloudRun["Google Cloud Run (Stateless Container · Port 8080)"]
+        NextApp["Next.js 16 App Router (server/index.ts)<br/>Stateless Route Handlers · Zero Server Persistence<br/>Timeout Protection + Deterministic Local Fallback"]
+        AiRoutes["AI + Speech Route Handlers<br/>/api/triage · /api/sandbox-reception · /api/consult<br/>/api/polish-draft · /api/stt · /api/tts"]
+        PlacesRoute["Clinic Search Route Handler<br/>/api/places · /api/clinic-search<br/>Safe Sandbox (Zero Outbound PSTN Calls)"]
+
+        NextApp --> AiRoutes
+        NextApp --> PlacesRoute
+    end
+
+    subgraph GoogleAPIs["External Google Cloud / Maps APIs"]
+        VertexAI["Vertex AI (Gemini API)<br/>@google/genai · Gemini 3.5 Flash Lite<br/>6-Lang Multimodal Triage · Polish · Reception · Summary"]
+        PlacesAPI["Google Places API (New)<br/>places:searchText + GPS locationBias<br/>Real Nearby Clinics + Mock Fallback"]
+        CloudSpeech["Google Cloud Speech (Optional)<br/>Cloud STT / Cloud TTS (Chirp 3 HD)<br/>Falls Back to Browser Web Speech API"]
+    end
+
+    UI <-->|"HTTPS / JSON (Stateless)"| NextApp
+    UI -->|"Direct URL (No OAuth)"| GCal
+    UI -->|"Direct URL (No API Key)"| GMaps
+
+    AiRoutes <-->|"Vertex AI ADC or API Key (Zod Schema)"| VertexAI
+    AiRoutes -.->|"Optional Cloud Audio"| CloudSpeech
+    PlacesRoute <-->|"HTTPS (FieldMask + GPS)"| PlacesAPI
+
+    classDef client fill:#ecfeff,stroke:#0891b2,stroke-width:1.5px,color:#0f172a
+    classDef storage fill:#f0fdf4,stroke:#16a34a,stroke-width:1.5px,color:#0f172a
+    classDef cloudrun fill:#eef2ff,stroke:#4f46e5,stroke-width:1.5px,color:#0f172a
+    classDef gapi fill:#fff7ed,stroke:#ea580c,stroke-width:1.5px,color:#0f172a
+    classDef direct fill:#fefce8,stroke:#ca8a04,stroke-width:1.5px,color:#0f172a
+
+    class UI,WebSpeech client
+    class LS storage
+    class NextApp,AiRoutes,PlacesRoute cloudrun
+    class VertexAI,PlacesAPI,CloudSpeech gapi
+    class GCal,GMaps direct
+```
+
+- **Stateless & LocalStorage-Complete Privacy**: Bookings, consultation summaries, saved quick phrases, and 6-language preferences are stored strictly in browser `localStorage` via `useSyncExternalStore`; no external database or server-side medical record storage exists.
+- **Google Cloud Run + Next.js 16 (App Router)**: A single stateless container (`server/index.ts`, port `8080`) serves the UI, REST Route Handlers (`/api/triage`, `/api/places`, `/api/sandbox-reception`, `/api/consult`, `/api/polish-draft`, `/api/stt`, `/api/tts`), and optional WebSocket call relay (`/ws/call`).
+- **Vertex AI (Gemini API) & Graceful Fallback**: Uses `@google/genai` (`gemini-3.5-flash-lite` via Vertex AI ADC or Gemini API Key) with Zod schema validation, strict timeout guards, and deterministic local fallback responses.
+- **Google Places API (New) & Zero-PSTN Safety**: Retrieves real nearby clinics via `places:searchText` (supporting GPS `locationBias`), while routing all simulated booking calls inside the browser sandbox with zero accidental external phone calls.
+- **Web Speech API & Zero-OAuth Google Calendar / Maps**: Combines browser-native **Web Speech API** (`SpeechRecognition` / `speechSynthesis`) with optional Cloud STT/TTS, and opens **Google Calendar** and **Google Maps** directly via client-generated URLs with no OAuth friction.
+
+---
+
+## 5. Tech Stack & Verification
 
 ### Tech Stack
 | Layer | Technologies |
@@ -154,7 +218,7 @@ npm run build
 
 ---
 
-## 5. Optional Live AI Configuration & Deployment
+## 6. Optional Live AI Configuration & Deployment
 
 EchoBridge Care works immediately without environment variables. To connect live **Gemini API** models and/or **Google Cloud Text-to-Speech**, create a `.env.local` (or `.env`) file in the project root:
 
@@ -183,7 +247,7 @@ NODE_ENV=production npm start
 
 ---
 
-## 6. Project Structure
+## 7. Project Structure
 
 ```text
 echobridge-care/
