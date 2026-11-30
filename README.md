@@ -24,6 +24,9 @@
 
 **EchoBridge Care** is an end-to-end medical accessibility and bilingual communication web application designed for patients with speech or hearing difficulties (such as dysarthria, stuttering, laryngectomy, or hearing loss) as well as international patients navigating language barriers in clinical settings.
 
+### Background & Problem
+In Japan and many other countries and regions, a large share of local community clinics still rely exclusively on telephone reservations with no online booking option. This **"analog phone barrier"** blocks foreign residents, international travelers, and patients with speech or hearing difficulties from even securing an appointment, leaving a critical gap in equitable healthcare access.
+
 Traditional assistive or translation tools only address isolated moments, leaving patients stranded during phone bookings or awkward across-the-desk consultations. EchoBridge Care connects the entire patient journey seamlessly on a single smartphone or PC browser:
 
 1. **Clinic Triage & AI Booking Phone Call (`/`)**: Organize symptoms, find suitable departments/clinics, and complete a booking call using synthesized voice, AI-generated 3-choice replies, and saved quick phrases.
@@ -268,6 +271,13 @@ echobridge-care/
 │   └── index.ts                      # Unified HTTP + WebSocket production server (Cloud Run ready)
 └── tests/                            # 27 test files / 745 passing tests (Vitest + Testing Library)
 ```
+
+---
+
+## 8. Roadmap
+
+- **Real Telephony Integration (Twilio / SIP)**: While the current public demo runs safely in an in-browser simulated call sandbox to prevent accidental outbound calls, the voice dialogue engine is architected to connect directly to live telephone networks (**Twilio**, **SIP**, etc.) for real-world clinic booking calls.
+- **Global Healthcare Communication Infrastructure**: Designed to expand beyond Japan into any language region worldwide, seamlessly bridging the full patient journey from **local telephone appointment booking to face-to-face clinical consultations** as global medical accessibility infrastructure.
 
 ---
 
