@@ -864,7 +864,7 @@ export default function HospitalApp() {
   const isInCall = callState === 'connected' && !needsAudioResume;
 
   return (
-    <div className="flex h-dvh flex-col bg-canvas select-none">
+    <div className="eb-viewport-dock-screen flex flex-col bg-canvas select-none">
       <AppHeader
         compactOnMobile={isInCall}
         status={<CallStatus tone={status.tone} label={status.label} />}

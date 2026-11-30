@@ -4,6 +4,7 @@ import type {
   AppointmentIssue,
   AppointmentIssueCode,
 } from './callProtocol';
+import type { SupportedLocale } from './userLanguage';
 
 const TIME_ZONE = 'Asia/Tokyo';
 const CALENDAR_BASE_URL = 'https://calendar.google.com/calendar/render';
@@ -88,6 +89,488 @@ export function addDays(date: string, days: number): string {
 export function formatDateJa(date: string): string {
   const [, month, day] = date.split('-').map(Number);
   return `${month}月${day}日（${WEEKDAY_NAMES[weekdayOf(date)]}）`;
+}
+
+export function toIntlDateLocale(locale: SupportedLocale): string {
+  if (locale === 'cmn-Hans-CN') return 'zh-CN';
+  if (locale === 'yue-Hant-HK') return 'zh-HK';
+  return locale;
+}
+
+const DATE_INPUT_PLACEHOLDER_BY_LOCALE: Record<SupportedLocale, string> = {
+  'ja-JP': '日付を選択',
+  'en-US': 'Select date',
+  'cmn-Hans-CN': '选择日期',
+  'yue-Hant-HK': '揀選日期',
+  'ko-KR': '날짜 선택',
+  'fr-FR': 'Sélectionner une date',
+};
+
+/** カレンダー登録フォームの日付入力欄に表示する、選択中UI言語（6言語）に統一された日付表記。 */
+export function formatLocalizedDateInputValue(
+  isoDate: string | null | undefined,
+  locale: SupportedLocale,
+): string {
+  if (!isoDate || !isValidDate(isoDate)) {
+    return DATE_INPUT_PLACEHOLDER_BY_LOCALE[locale];
+  }
+  return new Date(`${isoDate}T00:00:00+09:00`).toLocaleDateString(toIntlDateLocale(locale), {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+    timeZone: TIME_ZONE,
+  });
+}
+
+/** 曜日付きの日付表示（選択中UI言語6言語に対応）。 */
+export function formatLocalizedDateWithWeekday(
+  isoDate: string,
+  locale: SupportedLocale,
+): string {
+  if (!isValidDate(isoDate)) return isoDate;
+  if (locale === 'ja-JP') return formatDateJa(isoDate);
+  return new Date(`${isoDate}T00:00:00+09:00`).toLocaleDateString(toIntlDateLocale(locale), {
+    weekday: 'short',
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+    timeZone: TIME_ZONE,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// 予約タイトル ＆ 「通話中の発言（Spoken in call）」6言語ローカライズ
+// ---------------------------------------------------------------------------
+
+/**
+ * 選択中の UI 言語に対して日本語特有の予約タイトルや発話ラベル（「内科 初診予約」「本日」「午前10時半」等）
+ * が混入していないか判定する。
+ * Kanji のみの日本語（「内科 初診予約」「本日」等）も外国語 UI 向けに正確に検知する。
+ */
+export function hasJapaneseBookingLeakForLocale(
+  text: string | undefined | null,
+  locale: SupportedLocale,
+): boolean {
+  const trimmed = (text ?? '').trim();
+  if (!trimmed || locale === 'ja-JP') return false;
+  if (locale === 'en-US' || locale === 'fr-FR') {
+    return /[\u3040-\u30ff\u4e00-\u9fff]/.test(trimmed);
+  }
+  if (locale === 'ko-KR') {
+    return (
+      /[\u3040-\u30ff]/.test(trimmed) ||
+      (!/[\uac00-\ud7af]/.test(trimmed) && /[\u4e00-\u9fff]/.test(trimmed))
+    );
+  }
+  if (locale === 'cmn-Hans-CN') {
+    return (
+      /[\u3040-\u30ff]/.test(trimmed) ||
+      /予約|初診|再診|診察|受診|本日|午前|午後|耳鼻咽喉科|小児科|皮膚科|模擬クリニック|醫院|診所|掛號|覆診/.test(
+        trimmed,
+      )
+    );
+  }
+  if (locale === 'yue-Hant-HK') {
+    return (
+      /[\u3040-\u30ff]/.test(trimmed) ||
+      /予約|診察|受診|本日|午前|午後|小児科|皮膚科|模擬クリニック/.test(trimmed)
+    );
+  }
+  return false;
+}
+
+type BookingDepartmentKey =
+  | 'internal'
+  | 'ent'
+  | 'pediatrics'
+  | 'dermatology'
+  | 'orthopedics'
+  | 'ophthalmology'
+  | 'dentistry'
+  | 'gynecology'
+  | 'psychiatry';
+
+const DEPARTMENT_LABELS_BY_KEY: Record<BookingDepartmentKey, Record<SupportedLocale, string>> = {
+  internal: {
+    'ja-JP': '内科',
+    'en-US': 'Internal Medicine',
+    'cmn-Hans-CN': '内科',
+    'yue-Hant-HK': '內科',
+    'ko-KR': '내과',
+    'fr-FR': 'Médecine interne',
+  },
+  ent: {
+    'ja-JP': '耳鼻咽喉科',
+    'en-US': 'ENT',
+    'cmn-Hans-CN': '耳鼻喉科',
+    'yue-Hant-HK': '耳鼻喉科',
+    'ko-KR': '이비인후과',
+    'fr-FR': 'ORL',
+  },
+  pediatrics: {
+    'ja-JP': '小児科',
+    'en-US': 'Pediatrics',
+    'cmn-Hans-CN': '儿科',
+    'yue-Hant-HK': '兒科',
+    'ko-KR': '소아과',
+    'fr-FR': 'Pédiatrie',
+  },
+  dermatology: {
+    'ja-JP': '皮膚科',
+    'en-US': 'Dermatology',
+    'cmn-Hans-CN': '皮肤科',
+    'yue-Hant-HK': '皮膚科',
+    'ko-KR': '피부과',
+    'fr-FR': 'Dermatologie',
+  },
+  orthopedics: {
+    'ja-JP': '整形外科',
+    'en-US': 'Orthopedics',
+    'cmn-Hans-CN': '骨科',
+    'yue-Hant-HK': '骨科',
+    'ko-KR': '정형외과',
+    'fr-FR': 'Orthopédie',
+  },
+  ophthalmology: {
+    'ja-JP': '眼科',
+    'en-US': 'Ophthalmology',
+    'cmn-Hans-CN': '眼科',
+    'yue-Hant-HK': '眼科',
+    'ko-KR': '안과',
+    'fr-FR': 'Ophtalmologie',
+  },
+  dentistry: {
+    'ja-JP': '歯科',
+    'en-US': 'Dentistry',
+    'cmn-Hans-CN': '口腔科',
+    'yue-Hant-HK': '牙科',
+    'ko-KR': '치과',
+    'fr-FR': 'Dentisterie',
+  },
+  gynecology: {
+    'ja-JP': '婦人科',
+    'en-US': 'Gynecology',
+    'cmn-Hans-CN': '妇科',
+    'yue-Hant-HK': '婦科',
+    'ko-KR': '산부인과',
+    'fr-FR': 'Gynécologie',
+  },
+  psychiatry: {
+    'ja-JP': '心療内科',
+    'en-US': 'Psychiatry',
+    'cmn-Hans-CN': '身心科',
+    'yue-Hant-HK': '精神科',
+    'ko-KR': '정신건강의학과',
+    'fr-FR': 'Psychiatrie',
+  },
+};
+
+function detectDepartmentKey(text: string): BookingDepartmentKey | null {
+  const s = text.trim();
+  if (!s) return null;
+  if (/耳鼻|咽喉|ENT|ORL|이비인후|ear,\s*nose/i.test(s)) return 'ent';
+  if (/小児|儿科|兒科|pediatric|pédiatr|소아/i.test(s)) return 'pediatrics';
+  if (/皮膚|皮肤|dermatolog|피부/i.test(s)) return 'dermatology';
+  if (/整形外科|骨科|orthop|정형외과/i.test(s)) return 'orthopedics';
+  if (/眼科|ophthalm|ophtalm|안과/i.test(s)) return 'ophthalmology';
+  if (/歯科|口腔|牙科|dentist|dentaire|치과/i.test(s)) return 'dentistry';
+  if (/婦人|妇科|婦科|gynecolog|gynécolog|산부인과/i.test(s)) return 'gynecology';
+  if (/心療内科|精神|psychiatr|정신/i.test(s)) return 'psychiatry';
+  if (/総合内科|内科|內科|internal medicine|médecine interne|내과|一般内科/i.test(s)) return 'internal';
+  return null;
+}
+
+const FIRST_VISIT_TITLE_FORMATTERS: Record<SupportedLocale, (subject: string) => string> = {
+  'ja-JP': (subject) => `${subject} 初診予約`,
+  'en-US': (subject) => `First Visit (${subject})`,
+  'cmn-Hans-CN': (subject) => `初诊预约（${subject}）`,
+  'yue-Hant-HK': (subject) => `初診預約（${subject}）`,
+  'ko-KR': (subject) => `초진 예약 (${subject})`,
+  'fr-FR': (subject) => `Premier rendez-vous (${subject})`,
+};
+
+/**
+ * カレンダー登録カードの `Event Title` を選択中の UI 言語（6言語）に統一する。
+ * 例: en-US では `First Visit (Internal Medicine)` のように診療科または施設名を含めて整形する。
+ */
+export function buildLocalizedAppointmentTitle(params: {
+  rawTitle?: string | null;
+  clinicName?: string | null;
+  departmentLabel?: string | null;
+  intent?: string | null;
+  historyText?: string | null;
+  locale: SupportedLocale;
+}): string {
+  const { rawTitle, clinicName, departmentLabel, intent, historyText, locale } = params;
+  const trimmedRaw = (rawTitle ?? '').trim();
+  const isUnexpectedEnglishTitle =
+    locale !== 'en-US' &&
+    locale !== 'ja-JP' &&
+    /^(?:First Visit|Follow-up Visit|Medical Appointment|Clinic Appointment)\b/i.test(trimmedRaw);
+
+  if (
+    trimmedRaw &&
+    !hasJapaneseBookingLeakForLocale(trimmedRaw, locale) &&
+    !isUnexpectedEnglishTitle &&
+    !/審査・検証用|模擬クリニック/.test(trimmedRaw)
+  ) {
+    return trimmedRaw;
+  }
+
+  const deptKey =
+    detectDepartmentKey(trimmedRaw) ??
+    detectDepartmentKey(departmentLabel ?? '') ??
+    detectDepartmentKey(intent ?? '') ??
+    detectDepartmentKey(historyText ?? '');
+
+  if (deptKey) {
+    return FIRST_VISIT_TITLE_FORMATTERS[locale](DEPARTMENT_LABELS_BY_KEY[deptKey][locale]);
+  }
+
+  const fallbackSubject = (clinicName ?? '').trim() || (locale === 'ja-JP' ? '診察予約' : 'Clinic');
+  if (locale === 'ja-JP') {
+    return `診察予約（${fallbackSubject}）`;
+  }
+  return FIRST_VISIT_TITLE_FORMATTERS[locale](fallbackSubject);
+}
+
+const SPOKEN_DAY_TOKENS: Record<
+  'today' | 'tomorrow' | 'dayAfter' | 'earliest' | 'thisWeek' | 'nextWeek',
+  Record<SupportedLocale, string>
+> = {
+  today: {
+    'ja-JP': '本日',
+    'en-US': 'Today',
+    'cmn-Hans-CN': '今天',
+    'yue-Hant-HK': '今日',
+    'ko-KR': '오늘',
+    'fr-FR': 'Aujourd’hui',
+  },
+  tomorrow: {
+    'ja-JP': '明日',
+    'en-US': 'Tomorrow',
+    'cmn-Hans-CN': '明天',
+    'yue-Hant-HK': '聽日',
+    'ko-KR': '내일',
+    'fr-FR': 'Demain',
+  },
+  dayAfter: {
+    'ja-JP': '明後日',
+    'en-US': 'Day after tomorrow',
+    'cmn-Hans-CN': '后天',
+    'yue-Hant-HK': '後日',
+    'ko-KR': '모레',
+    'fr-FR': 'Après-demain',
+  },
+  earliest: {
+    'ja-JP': '最短',
+    'en-US': 'Earliest available',
+    'cmn-Hans-CN': '最早可约时段',
+    'yue-Hant-HK': '最快可約時段',
+    'ko-KR': '가장 빠른 시간',
+    'fr-FR': 'Au plus tôt',
+  },
+  thisWeek: {
+    'ja-JP': '今週',
+    'en-US': 'This week',
+    'cmn-Hans-CN': '本周',
+    'yue-Hant-HK': '今個星期',
+    'ko-KR': '이번 주',
+    'fr-FR': 'Cette semaine',
+  },
+  nextWeek: {
+    'ja-JP': '来週',
+    'en-US': 'Next week',
+    'cmn-Hans-CN': '下周',
+    'yue-Hant-HK': '下個星期',
+    'ko-KR': '다음 주',
+    'fr-FR': 'La semaine prochaine',
+  },
+};
+
+const WEEKDAY_BY_INDEX_6: Record<SupportedLocale, readonly [string, string, string, string, string, string, string]> = {
+  'ja-JP': ['日', '月', '火', '水', '木', '金', '土'],
+  'en-US': ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'],
+  'cmn-Hans-CN': ['周日', '周一', '周二', '周三', '周四', '周五', '周六'],
+  'yue-Hant-HK': ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'],
+  'ko-KR': ['일', '월', '화', '수', '목', '금', '토'],
+  'fr-FR': ['dim.', 'lun.', 'mar.', 'mer.', 'jeu.', 'ven.', 'sam.'],
+};
+
+function formatTimeForLocale(hour24: number, minute: number, locale: SupportedLocale): string {
+  const hh = String(hour24).padStart(2, '0');
+  const mm = String(minute).padStart(2, '0');
+  if (locale === 'en-US') {
+    const suffix = hour24 >= 12 ? 'PM' : 'AM';
+    const hour12 = hour24 % 12 === 0 ? 12 : hour24 % 12;
+    return `${hour12}:${mm} ${suffix}`;
+  }
+  if (locale === 'fr-FR') {
+    return `${hour24}h${mm}`;
+  }
+  if (locale === 'ko-KR') {
+    const period = hour24 >= 12 ? '오후' : '오전';
+    const hour12 = hour24 % 12 === 0 ? 12 : hour24 % 12;
+    return minute === 0 ? `${period} ${hour12}시` : `${period} ${hour12}시 ${minute}분`;
+  }
+  if (locale === 'cmn-Hans-CN') {
+    const period = hour24 >= 12 ? '下午' : '上午';
+    const hour12 = hour24 % 12 === 0 ? 12 : hour24 % 12;
+    return `${period} ${hour12}:${mm}`;
+  }
+  if (locale === 'yue-Hant-HK') {
+    const period = hour24 >= 12 ? '下午' : '朝早';
+    const hour12 = hour24 % 12 === 0 ? 12 : hour24 % 12;
+    return `${period} ${hour12}:${mm}`;
+  }
+  return `${hh}:${mm}`;
+}
+
+/**
+ * AI抽出の根拠欄（`Spoken in call: "..."`）に含まれる日本語の日付・時刻表現（`本日`, `明日`, `午前10時半` 等）を
+ * 選択中の UI 言語（全6言語）へ自然にローカライズする。
+ */
+export function localizeSpokenCallPhrase(
+  raw: string | undefined | null,
+  locale: SupportedLocale,
+  kind: 'date' | 'time',
+  fallbackIsoDate?: string | null,
+  fallbackTime?: string | null,
+): string | undefined {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed) return undefined;
+  if (locale === 'ja-JP' || !hasJapaneseBookingLeakForLocale(trimmed, locale)) {
+    return trimmed;
+  }
+
+  const prepared = kanjiNumeralsToDigits(trimmed.normalize('NFKC'));
+
+  if (kind === 'date') {
+    const relKey = /明後日|あさって/.test(prepared)
+      ? 'dayAfter'
+      : /明日|あした|あす/.test(prepared)
+        ? 'tomorrow'
+        : /今日|本日|きょう/.test(prepared)
+          ? 'today'
+          : /最短|一番早い/.test(prepared)
+            ? 'earliest'
+            : /来週/.test(prepared)
+              ? 'nextWeek'
+              : /今週/.test(prepared)
+                ? 'thisWeek'
+                : null;
+    if (relKey && !/\d{1,2}\s*月\s*\d{1,2}\s*日/.test(prepared)) {
+      return SPOKEN_DAY_TOKENS[relKey][locale];
+    }
+
+    const mdMatch = /(?:(\d{1,2})\s*月\s*)?(\d{1,2})\s*日/.exec(prepared);
+    const wdMatch = /([日月火水木金土])\s*曜/.exec(prepared) ?? /\(\s*([日月火水木金土])\s*\)/.exec(prepared);
+    if (mdMatch) {
+      const m = mdMatch[1] ? Number(mdMatch[1]) : null;
+      const d = Number(mdMatch[2]);
+      const wdIdx = wdMatch ? WEEKDAY_NAMES.indexOf(wdMatch[1] as (typeof WEEKDAY_NAMES)[number]) : -1;
+      const wdLabel = wdIdx >= 0 ? WEEKDAY_BY_INDEX_6[locale][wdIdx] : '';
+      if (locale === 'en-US') {
+        const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+        const base = m ? `${months[m - 1] ?? m} ${d}` : `Day ${d}`;
+        return wdLabel ? `${base} (${wdLabel})` : base;
+      }
+      if (locale === 'fr-FR') {
+        const months = ['janv.', 'févr.', 'mars', 'avr.', 'mai', 'juin', 'juil.', 'août', 'sept.', 'oct.', 'nov.', 'déc.'];
+        const base = m ? `${d} ${months[m - 1] ?? m}` : `le ${d}`;
+        return wdLabel ? `${wdLabel} ${base}` : base;
+      }
+      if (locale === 'ko-KR') {
+        const base = m ? `${m}월 ${d}일` : `${d}일`;
+        return wdLabel ? `${base} (${wdLabel})` : base;
+      }
+      const base = m ? `${m}月${d}日` : `${d}日`;
+      return wdLabel ? `${base}（${wdLabel}）` : base;
+    }
+
+    if (fallbackIsoDate && isValidDate(fallbackIsoDate)) {
+      return formatLocalizedDateWithWeekday(fallbackIsoDate, locale);
+    }
+    return undefined;
+  }
+
+  // kind === 'time'
+  const periodWordMap: Record<'am' | 'pm' | 'evening' | 'noon', Record<SupportedLocale, string>> = {
+    am: {
+      'ja-JP': '午前',
+      'en-US': 'Morning',
+      'cmn-Hans-CN': '上午',
+      'yue-Hant-HK': '朝早',
+      'ko-KR': '오전',
+      'fr-FR': 'Matin',
+    },
+    pm: {
+      'ja-JP': '午後',
+      'en-US': 'Afternoon',
+      'cmn-Hans-CN': '下午',
+      'yue-Hant-HK': '下午',
+      'ko-KR': '오후',
+      'fr-FR': 'Après-midi',
+    },
+    evening: {
+      'ja-JP': '夕方',
+      'en-US': 'Evening',
+      'cmn-Hans-CN': '傍晚',
+      'yue-Hant-HK': '黃昏',
+      'ko-KR': '저녁',
+      'fr-FR': 'Soirée',
+    },
+    noon: {
+      'ja-JP': '正午',
+      'en-US': 'Noon',
+      'cmn-Hans-CN': '正午',
+      'yue-Hant-HK': '中午',
+      'ko-KR': '정오',
+      'fr-FR': 'Midi',
+    },
+  };
+
+  if (/^正午$/.test(prepared)) {
+    return periodWordMap.noon[locale];
+  }
+
+  const timeMatch = /(午前|午後|朝|昼|夕方|夜|晩)?\s*(\d{1,2})\s*(?:時(?!間)\s*(?:(半)|(\d{1,2})\s*分)?|:\s*(\d{2}))/.exec(
+    prepared,
+  );
+  if (timeMatch) {
+    const period = timeMatch[1];
+    let hour = Number(timeMatch[2]);
+    const minute = timeMatch[3] ? 30 : Number(timeMatch[4] ?? timeMatch[5] ?? 0);
+    if ((period === '午後' || period === '夕方' || period === '夜' || period === '晩') && hour < 12) {
+      hour += 12;
+    } else if (period === '昼' && hour <= 5) {
+      hour += 12;
+    }
+    const formatted = formatTimeForLocale(hour % 24, minute, locale);
+    if (/以降/.test(prepared)) {
+      if (locale === 'en-US') return `From ${formatted}`;
+      if (locale === 'cmn-Hans-CN' || locale === 'yue-Hant-HK') return `${formatted}起`;
+      if (locale === 'ko-KR') return `${formatted} 이후`;
+      if (locale === 'fr-FR') return `À partir de ${formatted}`;
+    }
+    if (/頃|ごろ/.test(prepared)) {
+      if (locale === 'en-US') return `Around ${formatted}`;
+      if (locale === 'cmn-Hans-CN' || locale === 'yue-Hant-HK') return `${formatted}左右`;
+      if (locale === 'ko-KR') return `${formatted}경`;
+      if (locale === 'fr-FR') return `Vers ${formatted}`;
+    }
+    return formatted;
+  }
+
+  if (/午前|朝/.test(prepared)) return periodWordMap.am[locale];
+  if (/夕方/.test(prepared)) return periodWordMap.evening[locale];
+  if (/午後/.test(prepared)) return periodWordMap.pm[locale];
+
+  if (fallbackTime && isValidTime(fallbackTime)) {
+    const [hh, mm] = fallbackTime.split(':').map(Number);
+    return formatTimeForLocale(hh, mm, locale);
+  }
+  return undefined;
 }
 
 // ---------------------------------------------------------------------------
@@ -538,24 +1021,31 @@ export function joinPlace(location: string, address: string): string {
   return [location.trim(), address.trim()].filter(Boolean).join(' ');
 }
 
+/** 模擬クリニックの Google Maps リンクに渡す実在の駅ランドマーク。 */
+export const SANDBOX_REAL_MAP_LANDMARK = '東京駅 丸の内北口';
+
 /**
  * 模擬クリニックや参考候補に含まれる架空の施設名・ビル名・階数タグを除去し、
  * Google Maps の「経路案内（Directions）」と「周辺地図（Search）」の両方で同一の実在地点を指す検索クエリを返す。
  */
 export function resolveClinicMapQuery(
-  clinic: { isSandbox?: boolean; address?: string; mapQuery?: string },
+  clinic: { isSandbox?: boolean; name?: string; address?: string; mapQuery?: string },
   fallbackAddress?: string | null,
 ): string {
-  const DEFAULT_REAL_LANDMARK = '東京都千代田区丸の内1-9-1';
   if (clinic.mapQuery?.trim()) {
     return clinic.mapQuery.trim();
   }
   if (clinic.isSandbox) {
-    return DEFAULT_REAL_LANDMARK;
+    return SANDBOX_REAL_MAP_LANDMARK;
+  }
+
+  const combinedMeta = [clinic.name, clinic.address, fallbackAddress].filter(Boolean).join(' ');
+  if (/模擬クリニック|Mock Clinic|丸の内メディカルプラザ|Marunouchi Medical Plaza/i.test(combinedMeta)) {
+    return SANDBOX_REAL_MAP_LANDMARK;
   }
 
   const raw = (fallbackAddress || clinic.address || '').trim();
-  if (!raw) return DEFAULT_REAL_LANDMARK;
+  if (!raw) return SANDBOX_REAL_MAP_LANDMARK;
 
   const cleaned = raw
     .replace(/\[[^\]]*\]/g, ' ')
@@ -575,7 +1065,7 @@ export function resolveClinicMapQuery(
     .replace(/\s+/g, ' ')
     .trim();
 
-  return cleaned || DEFAULT_REAL_LANDMARK;
+  return cleaned || SANDBOX_REAL_MAP_LANDMARK;
 }
 
 /**

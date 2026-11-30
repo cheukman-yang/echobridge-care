@@ -1,6 +1,7 @@
 import type { AiMeta, AiStatus } from './aiMeta';
 import { CALL_PURPOSE_PROFILES, DEFAULT_CALL_PURPOSE } from './callPurpose';
 import type { CallPurpose } from './callPurpose';
+import { normalizeSentencePunctuation } from './medicalTranslationFallback';
 import type { UserLanguage } from './userLanguage';
 
 /** 患者が入力・確定できる文の上限。Geminiへの入力量の上限も兼ねる。 */
@@ -41,16 +42,55 @@ export const INVITE_CODE_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 export const INVITE_CODE_LENGTH = 10;
 
 /**
+ * 通話開始時の初回メッセージ冒頭に含まれる冗長な前置き挨拶（6言語）を除去し、
+ * AI音声アシスタント経由の要件から簡潔に始まる形へ揃える。
+ */
+export function stripRedundantCallOpeningApology(text: string): string {
+  return text
+    .trim()
+    .replace(
+      /^(?:お忙しいところ恐れ入ります|お忙しい中恐れ入ります|お忙しいところ申し訳ありません|お忙しい中申し訳ありません|お忙しいところすみません|恐れ入りますが)[。、,!！\s]*/u,
+      '',
+    )
+    .replace(
+      /^(?:Excuse me for bothering you(?: while you(?:'re| are) busy)?|Sorry to bother you(?: while you(?:'re| are) busy)?|Apologies for the interruption)[.,!?\s]*/i,
+      '',
+    )
+    .replace(
+      /^(?:不好意思打扰您了|抱歉打扰您(?:工作)?了|打扰您了|百忙之中打扰您)[。，、!！\s]*/u,
+      '',
+    )
+    .replace(
+      /^(?:唔好意思打擾(?:您|你)|抱歉打擾(?:您|你)|百忙之中打擾(?:您|你))[。，、!！\s]*/u,
+      '',
+    )
+    .replace(/^(?:바쁘신(?:데| 와중에)\s*(?:죄송합니다|죄송하지만)|실례지만)[.。,!！\s]*/u, '')
+    .replace(
+      /^(?:Excusez-moi de vous déranger|Désolé(?:e)? de vous déranger|Pardon de vous déranger)[.,!?\s]*/i,
+      '',
+    )
+    .trim();
+}
+
+/**
  * 相手に最初に読み上げる文を作る。
  * 発信前のプレビューとサーバーの読み上げが同じ関数を使うので、本人が見た文と読まれる文は一致する。
  * 本人の文に活用や語尾を足すと意味が崩れるので、文末の句点以外は変更しない。
  */
 export function buildGreeting(intent: string, purpose: CallPurpose = DEFAULT_CALL_PURPOSE): string {
   const prefix = CALL_PURPOSE_PROFILES[purpose].greetingPrefix;
-  const body = intent.trim();
+  const cleanedIntent = stripRedundantCallOpeningApology(intent);
+  const body = normalizeSentencePunctuation(cleanedIntent, 'ja-JP');
   if (!body) return prefix;
-  const hasSentenceEnd = /[。．.！!？?]$/.test(body);
-  return `${prefix}${body}${hasSentenceEnd ? '' : '。'}`;
+  const alreadyHasPrefix =
+    body.startsWith(prefix) ||
+    body.startsWith('AI音声アシスタント') ||
+    body.startsWith('もしもし。AI音声アシスタント') ||
+    body.startsWith('もしもし、初めてご連絡します');
+  const combined = alreadyHasPrefix ? body : `${prefix}${body}`;
+  const normalized = normalizeSentencePunctuation(combined, 'ja-JP');
+  const hasSentenceEnd = /[。．.！!？?]$/.test(normalized);
+  return `${normalized}${hasSentenceEnd ? '' : '。'}`;
 }
 
 /** 手入力の揺れをなくす。全角や区切りを取り除き、紛らわしい文字を読み替える。 */

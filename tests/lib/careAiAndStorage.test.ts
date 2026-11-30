@@ -30,7 +30,14 @@ import {
   saveReservationRecord,
 } from '@/lib/careStorage';
 import { SANDBOX_CLINIC } from '@/lib/careTypes';
-import { clearUserLanguage, loadUserLanguage, saveUserLanguage } from '@/lib/userLanguage';
+import { getConsultQuickPhrases6, getDoctorPanelCopy } from '@/lib/multilingual6Copy';
+import {
+  clearUserLanguage,
+  loadUserLanguage,
+  saveUserLanguage,
+  SUPPORTED_LOCALES,
+  type SupportedLocale,
+} from '@/lib/userLanguage';
 
 function createOfflineRunner(): GeminiRunner {
   return createGeminiRunnerFromEnv({});
@@ -344,16 +351,17 @@ describe('EchoBridge Care サービス・スタンドアロン即時フォール
     }
   });
 
-  it('Google Maps の経路案内（Directions）と周辺地図（Search）に同一の実在住所クエリを渡し、架空施設名・架空ビル名を混入させない', async () => {
+  it('Google Maps の経路案内（Directions）と周辺地図（Search）に同一の実在ランドマーククエリを渡し、架空施設名・架空ビル名を混入させない', async () => {
+    expect(SANDBOX_CLINIC.address).toBe('東京都千代田区丸の内1-9-1 丸の内メディカルプラザ 3階');
     const mapQuery = resolveClinicMapQuery(SANDBOX_CLINIC, SANDBOX_CLINIC.address);
-    expect(mapQuery).toBe('東京都千代田区丸の内1-9-1');
+    expect(mapQuery).toBe('東京駅 丸の内北口');
     expect(mapQuery).not.toContain('模擬クリニック');
     expect(mapQuery).not.toContain('丸の内メディカルプラザ');
 
     const dirUrl = new URL(buildMapsDirectionsUrl(mapQuery, '新宿駅') as string);
     const areaUrl = new URL(buildMapsSearchUrl(mapQuery) as string);
     expect(dirUrl.searchParams.get('destination')).toBe(areaUrl.searchParams.get('query'));
-    expect(dirUrl.searchParams.get('destination')).toBe('東京都千代田区丸の内1-9-1');
+    expect(dirUrl.searchParams.get('destination')).toBe('東京駅 丸の内北口');
 
     // 候補クリニック検索結果でも架空ビル名（メディカルビル 2階等）が除去されること
     const service = createCareAiService(createOfflineRunner());
@@ -620,6 +628,272 @@ describe('EchoBridge Care サービス・スタンドアロン即時フォール
     expect(diagFrJoined).toContain('Constatations :');
     expect(rxFrJoined).toContain('Prescription : Antipyrétique');
     expect(diagFrJoined).not.toContain('Chief Complaint');
+  });
+
+  it('全6言語対面診察マトリックス：ja-JP × yue-Hant-HK 等で翻訳・模擬医師発話・医師UI辞書・即答フレーズが英語にフォールバックしない', async () => {
+    const offlineService = createCareAiService(createOfflineRunner());
+
+    // 1. 海外受診モード（患者: ja-JP ⇄ 医師: yue-Hant-HK / cmn-Hans-CN / ko-KR / fr-FR / en-US）
+    const overseasExpectations: Array<{
+      doctorLocale: SupportedLocale;
+      expectedDoctorSnippet: string;
+      forbiddenEnglish: string;
+      expectedPolishedPatient: string;
+    }> = [
+      {
+        doctorLocale: 'yue-Hant-HK',
+        expectedDoctorSnippet: '今日主要係邊度唔舒服',
+        forbiddenEnglish: 'What brings you in today',
+        expectedPolishedPatient: '患者表示：',
+      },
+      {
+        doctorLocale: 'cmn-Hans-CN',
+        expectedDoctorSnippet: '今天主要是哪里不舒服',
+        forbiddenEnglish: 'What brings you in today',
+        expectedPolishedPatient: '患者说明：',
+      },
+      {
+        doctorLocale: 'ko-KR',
+        expectedDoctorSnippet: '오늘은 어떤 증상으로 오셨나요',
+        forbiddenEnglish: 'What brings you in today',
+        expectedPolishedPatient: '환자 전달 내용:',
+      },
+      {
+        doctorLocale: 'fr-FR',
+        expectedDoctorSnippet: 'Qu’est-ce qui vous amène aujourd’hui',
+        forbiddenEnglish: 'What brings you in today',
+        expectedPolishedPatient: 'Le patient signale :',
+      },
+      {
+        doctorLocale: 'en-US',
+        expectedDoctorSnippet: 'What brings you in today?',
+        forbiddenEnglish: '',
+        expectedPolishedPatient: 'Patient reports:',
+      },
+    ];
+
+    for (const item of overseasExpectations) {
+      const sim0 = await offlineService.simulateDoctorTurn({
+        chiefComplaint: '昨日の夜から喉の痛みと38.0度の熱があります',
+        history: [],
+        userLanguage: 'ja',
+        userLocale: item.doctorLocale,
+        patientLocale: 'ja-JP',
+        doctorLanguage: 'en',
+        doctorLocale: item.doctorLocale,
+      });
+      expect(sim0.doctorJa).toContain('本日はどのような症状でしょうか');
+      expect(sim0.doctorEn).toContain(item.expectedDoctorSnippet);
+      if (item.forbiddenEnglish) {
+        expect(sim0.doctorEn).not.toContain(item.forbiddenEnglish);
+        expect(sim0.suggestions[0]?.text).not.toContain('My throat has hurt');
+      }
+      expect(sim0.suggestions[0]?.displayText).toContain('昨日の夜から喉の痛み');
+
+      const sim1 = await offlineService.simulateDoctorTurn({
+        chiefComplaint: '昨日の夜から喉の痛み',
+        history: [
+          {
+            id: 'd1',
+            speaker: 'doctor',
+            japaneseText: sim0.doctorJa,
+            englishText: sim0.doctorEn,
+            timestamp: '2026-11-12T03:00:00Z',
+          },
+        ],
+        userLanguage: 'ja',
+        patientLocale: 'ja-JP',
+        doctorLanguage: 'en',
+        doctorLocale: item.doctorLocale,
+      });
+      if (item.forbiddenEnglish) {
+        expect(sim1.doctorEn).not.toContain('currently taking any medications');
+        expect(sim1.suggestions[0]?.text).not.toContain('I am not taking any medications');
+      }
+
+      const sim2 = await offlineService.simulateDoctorTurn({
+        chiefComplaint: '昨日の夜から喉の痛み',
+        history: [
+          {
+            id: 'd1',
+            speaker: 'doctor',
+            japaneseText: sim0.doctorJa,
+            englishText: sim0.doctorEn,
+            timestamp: '2026-11-12T03:00:00Z',
+          },
+          {
+            id: 'd2',
+            speaker: 'doctor',
+            japaneseText: sim1.doctorJa,
+            englishText: sim1.doctorEn,
+            timestamp: '2026-11-12T03:01:00Z',
+          },
+        ],
+        userLanguage: 'ja',
+        patientLocale: 'ja-JP',
+        doctorLanguage: 'en',
+        doctorLocale: item.doctorLocale,
+      });
+      if (item.forbiddenEnglish) {
+        expect(sim2.doctorEn).not.toContain('anti-inflammatory medicine');
+        expect(sim2.suggestions[0]?.text).not.toContain('Understood.');
+      }
+
+      const speech = await offlineService.processDoctorSpeech({
+        doctorJapaneseText: item.expectedDoctorSnippet,
+        chiefComplaint: '',
+        history: [],
+        userLanguage: 'ja',
+        patientLocale: 'ja-JP',
+        doctorLanguage: 'en',
+        doctorLocale: item.doctorLocale,
+      });
+      expect(speech.doctorJa).toContain('本日はどのような症状でしょうか');
+      if (item.forbiddenEnglish) {
+        expect(speech.suggestions[0]?.text).not.toContain('Yes, that is correct.');
+      }
+
+      const polished = await offlineService.polishPatientConsultInput({
+        text: '昨日の夜から喉の痛みと38.0度の熱があります。アレルギーなし',
+        userLanguage: 'ja',
+        patientLocale: 'ja-JP',
+        doctorLanguage: 'en',
+        doctorLocale: item.doctorLocale,
+        history: [],
+      });
+      expect(polished.japaneseMedicalText).toContain('喉の痛み');
+      expect(polished.englishText).toContain(item.expectedPolishedPatient);
+      if (item.forbiddenEnglish) {
+        expect(polished.englishText).not.toContain('Patient reports:');
+      }
+    }
+
+    // 2. 日本語患者 × 広東語医師（ja-JP × yue-Hant-HK）の診察要約・API エイリアスコード正規化（yue-HK / cmn-CN）
+    const hkOverseasSummary = await offlineService.summarizeConsultation({
+      turns: [
+        {
+          id: 'p1',
+          speaker: 'patient',
+          japaneseText: '昨日の夜から喉の痛みと38.0度の熱があります。アレルギーはありません。',
+          englishText: '患者表示：由尋晚開始、喉嚨痛、發燒38.0度、無藥物或食物敏感。',
+          timestamp: '2026-11-12T03:00:00Z',
+        },
+        {
+          id: 'd1',
+          speaker: 'doctor',
+          japaneseText:
+            '喉の奥が少し赤くなっていますね。お薬を5日分処方します。水分をしっかり摂って安静にしてください。',
+          englishText: '喉嚨入面有少少紅腫。我開5日藥畀你，請多飲水同好好休息。',
+          timestamp: '2026-11-12T03:02:00Z',
+        },
+      ],
+      chiefComplaint: '昨日の夜から喉の痛みと38.0度の熱があります',
+      clinicName: 'HK Medical Clinic',
+      userLanguage: 'ja',
+      userLocale: 'yue-Hant-HK',
+      patientLocale: 'ja-JP',
+      doctorLanguage: 'en',
+      doctorLocale: 'yue-Hant-HK',
+    });
+    expect(hkOverseasSummary.chiefComplaint).toMatch(/[\u3040-\u30ff]/);
+    expect(hkOverseasSummary.chiefComplaintEn).toContain('喉嚨痛');
+    expect((hkOverseasSummary.diagnosticPointsEn ?? []).join(' ')).toContain('主要症狀：');
+    expect((hkOverseasSummary.diagnosticPointsEn ?? []).join(' ')).not.toContain('Chief Complaint');
+
+    // /api/consult ルートが短縮コード yue-HK / cmn-CN を受け入れて対象言語で返すこと
+    const aliasReq = new Request('http://localhost/api/consult', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'simulate_doctor',
+        chiefComplaint: '昨日から喉が痛い',
+        history: [],
+        userLanguage: 'ja',
+        patientLocale: 'ja-JP',
+        doctorLanguage: 'en',
+        doctorLocale: 'yue-HK',
+      }),
+    });
+    const aliasRes = await consultPost(aliasReq);
+    expect(aliasRes.status).toBe(200);
+    const aliasBody = (await aliasRes.json()) as { doctorEn: string; suggestions: Array<{ text: string }> };
+    expect(aliasBody.doctorEn).toContain('邊度唔舒服');
+    expect(aliasBody.suggestions[0]?.text).toContain('尋晚開始');
+
+    // 3. Gemini 実行時のシステムプロンプトに対象言語「繁體中文・廣東話 (yue-Hant-HK)」が明示されること
+    const capturedInstructions: string[] = [];
+    const baseConfiguredRunner = createGeminiRunnerFromEnv({ GEMINI_API_KEY: 'dummy-test-key' });
+    const geminiRunner: GeminiRunner = {
+      ...baseConfiguredRunner,
+      async generateJson<T>(req: { systemInstruction: string; feature: string }): Promise<JsonResult<T>> {
+        capturedInstructions.push(req.systemInstruction);
+        if (req.feature === 'consult_polish') {
+          return {
+            ok: true,
+            data: {
+              japaneseMedicalText: '昨日から38.0度の熱があります。',
+              englishText: '尋晚開始發燒38.0度。',
+            } as unknown as T,
+            ai: { source: 'gemini', model: 'gemini-2.5-flash' },
+          };
+        }
+        return {
+          ok: true,
+          data: {
+            doctorJa: '本日はどのような症状でしょうか？',
+            doctorEn: '請問今日邊度唔舒服？',
+            suggestions: [
+              { text: '尋晚開始喉嚨痛。', displayText: '昨晩から喉が痛いです。', tag: '症状' },
+              { text: '無藥物敏感。', displayText: 'アレルギーはありません。', tag: 'なし' },
+              { text: '我打字補充。', displayText: '入力して補足します。', tag: '補足' },
+            ],
+          } as unknown as T,
+          ai: { source: 'gemini', model: 'gemini-2.5-flash' },
+        };
+      },
+    };
+    const geminiService = createCareAiService(geminiRunner);
+    const geminiSim = await geminiService.simulateDoctorTurn({
+      chiefComplaint: '喉の痛み',
+      history: [],
+      userLanguage: 'ja',
+      patientLocale: 'ja-JP',
+      doctorLanguage: 'en',
+      doctorLocale: 'yue-Hant-HK',
+    });
+    const geminiPolish = await geminiService.polishPatientConsultInput({
+      text: '昨日から熱があります',
+      userLanguage: 'ja',
+      patientLocale: 'ja-JP',
+      doctorLanguage: 'en',
+      doctorLocale: 'yue-Hant-HK',
+      history: [],
+    });
+    expect(geminiSim.doctorEn).toBe('請問今日邊度唔舒服？');
+    expect(geminiPolish.englishText).toBe('尋晚開始發燒38.0度。');
+    expect(capturedInstructions[0]).toContain('繁體中文・廣東話');
+    expect(capturedInstructions[0]).toContain('yue-Hant-HK');
+    expect(capturedInstructions[1]).toContain('繁體中文・廣東話');
+    expect(capturedInstructions[1]).toContain('yue-Hant-HK');
+
+    // 4. 上部医師パネル辞書＆海外用即答フレーズ全6言語検証（非英語ロケールで英語フォールバックなし）
+    for (const loc of SUPPORTED_LOCALES) {
+      const panelCopy = getDoctorPanelCopy(loc);
+      const overseasQuick = getConsultQuickPhrases6(loc, true);
+      expect(panelCopy.viewBadge.length).toBeGreaterThan(0);
+      expect(overseasQuick).toHaveLength(5);
+      if (loc !== 'en-US') {
+        expect(panelCopy.viewBadge).not.toContain('Doctor View');
+        expect(panelCopy.playAudioBtn).not.toContain('Play Audio');
+        expect(panelCopy.voiceInputBtn).not.toContain('Doctor Voice Input');
+        if (loc !== 'ja-JP') {
+          expect(overseasQuick[0]?.englishText).not.toContain('Yes, that is correct.');
+        }
+      }
+    }
+    expect(getDoctorPanelCopy('yue-Hant-HK').viewBadge).toBe('醫生畫面（患者傳達內容）');
+    expect(getDoctorPanelCopy('yue-Hant-HK').playAudioBtn).toBe('播放語音');
+    expect(getConsultQuickPhrases6('yue-Hant-HK', true)[0]?.englishText).toBe('係呀');
   });
 });
 

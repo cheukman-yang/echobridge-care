@@ -254,3 +254,37 @@ export function createReservationId(): string {
   if (typeof cryptoApi?.randomUUID === 'function') return cryptoApi.randomUUID();
   return `resv-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 }
+
+/**
+ * 保存済み受診・予約履歴の日時を 24時間制「YYYY/MM/DD HH:mm」で整形する。
+ * 時刻情報を持たない古い日付文字列のみ「YYYY/MM/DD」へフォールバックする。
+ */
+export function formatSavedRecordTimestamp(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+
+  const dateOnlyMatch = trimmed.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/);
+  if (dateOnlyMatch) {
+    const yyyy = dateOnlyMatch[1]!;
+    const mm = dateOnlyMatch[2]!.padStart(2, '0');
+    const dd = dateOnlyMatch[3]!.padStart(2, '0');
+    return `${yyyy}/${mm}/${dd}`;
+  }
+
+  const hasTimeComponent = /[T\s]\d{1,2}:\d{2}/.test(trimmed);
+  const parsed = new Date(trimmed);
+  if (Number.isNaN(parsed.getTime())) {
+    return trimmed;
+  }
+
+  const yyyy = parsed.getFullYear();
+  const mm = String(parsed.getMonth() + 1).padStart(2, '0');
+  const dd = String(parsed.getDate()).padStart(2, '0');
+  if (!hasTimeComponent) {
+    return `${yyyy}/${mm}/${dd}`;
+  }
+
+  const hh = String(parsed.getHours()).padStart(2, '0');
+  const min = String(parsed.getMinutes()).padStart(2, '0');
+  return `${yyyy}/${mm}/${dd} ${hh}:${min}`;
+}

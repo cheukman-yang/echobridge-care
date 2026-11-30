@@ -7,7 +7,7 @@ export function cx(...classes: Array<string | false | null | undefined>): string
 }
 
 export type ButtonVariant = 'primary' | 'accent' | 'guidePulse' | 'secondary' | 'danger' | 'quiet';
-type ButtonSize = 'md' | 'lg';
+type ButtonSize = 'sm' | 'md' | 'lg';
 
 export const ACTION_CUE_CLASS = 'animate-action-cue';
 
@@ -24,7 +24,7 @@ export function spotlightCardClass(state: 'active' | 'muted' | 'default'): strin
 }
 
 const BUTTON_BASE =
-  'inline-flex items-center justify-center gap-2 rounded-lg font-bold select-none transition-all duration-150 focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-teal-400/50 disabled:cursor-not-allowed';
+  'inline-flex items-center justify-center rounded-lg font-bold select-none transition-all duration-150 focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-teal-400/50 disabled:cursor-not-allowed';
 
 const BUTTON_VARIANTS: Record<ButtonVariant, string> = {
   primary:
@@ -32,7 +32,7 @@ const BUTTON_VARIANTS: Record<ButtonVariant, string> = {
   accent:
     'border-2 border-voice bg-voice-soft text-voice-strong shadow-xs hover:bg-voice hover:text-on-voice hover:ring-3 hover:ring-teal-300/50 active:scale-[0.99] disabled:border-line disabled:bg-surface disabled:text-ink-2 disabled:shadow-none',
   guidePulse:
-    'border border-voice bg-voice text-on-voice shadow-md hover:bg-voice-strong ring-3 ring-teal-300/70 animate-action-cue disabled:bg-subtle disabled:text-ink-2 disabled:shadow-none disabled:ring-0',
+    'border-2 border-emerald-300 bg-emerald-600 text-white shadow-md hover:bg-emerald-700 active:scale-[0.99] ring-4 ring-emerald-300/80 ring-offset-1 ring-offset-surface animate-action-cue eb-guide-pulse disabled:border-line disabled:bg-subtle disabled:text-ink-2 disabled:shadow-none disabled:ring-0',
   secondary:
     'border border-line-strong bg-surface text-ink hover:border-voice/50 hover:bg-subtle disabled:border-line disabled:text-ink-2 disabled:hover:bg-surface',
   danger:
@@ -42,8 +42,9 @@ const BUTTON_VARIANTS: Record<ButtonVariant, string> = {
 
 // どちらも44px以上。指の大きさと、手の動きに制約がある人の押しやすさに合わせる。
 const BUTTON_SIZES: Record<ButtonSize, string> = {
-  md: 'min-h-11 px-4 text-[15px]',
-  lg: 'min-h-13 px-6 text-base',
+  sm: 'min-h-9 gap-1.5 px-2 py-1 text-xs',
+  md: 'min-h-11 gap-2 px-4 text-[15px]',
+  lg: 'min-h-13 gap-2 px-6 text-base',
 };
 
 export function buttonClass(
@@ -89,7 +90,7 @@ export function Notice({
       aria-live={live ? 'polite' : undefined}
       data-testid={testId}
       className={cx(
-        'flex items-start gap-2.5 rounded-lg border px-3.5 py-2.5 text-sm leading-relaxed',
+        'flex items-start gap-2.5 rounded-lg border px-3.5 py-2.5 text-sm leading-relaxed select-none',
         NOTICE_TONES[tone],
         className,
       )}
@@ -114,11 +115,33 @@ export function SectionHeading({
   hint?: ReactNode;
 }) {
   return (
-    <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
-      <h2 id={id} className="text-[15px] font-bold text-ink">
+    <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 select-none">
+      <h2 id={id} className="text-[15px] font-bold text-ink select-none">
         {children}
       </h2>
-      {hint && <p className="text-[13px] text-ink-2">{hint}</p>}
+      {hint && <p className="text-[13px] text-ink-2 select-none">{hint}</p>}
     </div>
+  );
+}
+
+/** フォーム項目の「必須 / 任意」を統一スタイルで明示するバッジ。 */
+export function FieldBadge({
+  required,
+  label,
+}: {
+  required: boolean;
+  label: string;
+}) {
+  return (
+    <span
+      className={cx(
+        'inline-flex shrink-0 items-center rounded-md px-1.5 py-0.5 text-[11px] font-bold leading-none select-none',
+        required
+          ? 'border border-danger/35 bg-danger-soft text-danger'
+          : 'border border-line-strong bg-subtle text-ink-2',
+      )}
+    >
+      {label}
+    </span>
   );
 }

@@ -1,4 +1,4 @@
-import { stopCareSpeech } from './careSpeech';
+import { stopCareSpeech, stopOutgoingRingtone } from './careSpeech';
 
 /**
  * Next.js 16（cacheComponents / React Activity）で `/` や `/consult` のクライアント状態が保持されていても、
@@ -14,9 +14,15 @@ export interface PendingConsultHandoff {
   reservationId?: string;
 }
 
+export type HomeWizardJumpStep = 0 | 1 | 3;
+
 let resetGeneration = 0;
 let currentHomeMode: 'hub' | 'wizard' = 'hub';
 const listeners = new Set<() => void>();
+
+let wizardJumpGeneration = 0;
+let pendingWizardJumpStep: HomeWizardJumpStep | null = null;
+const wizardJumpListeners = new Set<() => void>();
 
 let consultResetGeneration = 0;
 let pendingConsultHandoff: PendingConsultHandoff | null = null;
@@ -24,6 +30,10 @@ const consultListeners = new Set<() => void>();
 
 function emit(): void {
   listeners.forEach((listener) => listener());
+}
+
+function emitWizardJump(): void {
+  wizardJumpListeners.forEach((listener) => listener());
 }
 
 function emitConsult(): void {
@@ -35,6 +45,7 @@ export function setTrackedHomeMode(mode: 'hub' | 'wizard'): void {
 }
 
 export function requestHomeHubReset(): void {
+  stopOutgoingRingtone();
   stopCareSpeech();
   currentHomeMode = 'hub';
   resetGeneration += 1;
@@ -67,6 +78,7 @@ export function getServerHomeResetSnapshot(): number {
  * 履歴画面からの引き継ぎデータがある場合は optional で渡せる。
  */
 export function requestConsultReset(handoff?: PendingConsultHandoff | null): void {
+  stopOutgoingRingtone();
   stopCareSpeech();
   pendingConsultHandoff = handoff ?? null;
   consultResetGeneration += 1;
@@ -94,9 +106,44 @@ export function getServerConsultResetSnapshot(): number {
   return 0;
 }
 
+/**
+ * 利用ガイドモーダル等から、トップ画面（`/`）のウィザード特定ステップ（0 / 1 / 3）へ直接遷移する。
+ */
+export function requestHomeWizardJump(step: HomeWizardJumpStep): void {
+  stopOutgoingRingtone();
+  stopCareSpeech();
+  currentHomeMode = 'wizard';
+  pendingWizardJumpStep = step;
+  wizardJumpGeneration += 1;
+  emitWizardJump();
+}
+
+export function consumePendingHomeWizardJump(): HomeWizardJumpStep | null {
+  const current = pendingWizardJumpStep;
+  pendingWizardJumpStep = null;
+  return current;
+}
+
+export function subscribeHomeWizardJump(listener: () => void): () => void {
+  wizardJumpListeners.add(listener);
+  return () => {
+    wizardJumpListeners.delete(listener);
+  };
+}
+
+export function getHomeWizardJumpSnapshot(): number {
+  return wizardJumpGeneration;
+}
+
+export function getServerHomeWizardJumpSnapshot(): number {
+  return 0;
+}
+
 export function resetHomeHubStoreForTests(): void {
   resetGeneration = 0;
   currentHomeMode = 'hub';
+  wizardJumpGeneration = 0;
+  pendingWizardJumpStep = null;
   consultResetGeneration = 0;
   pendingConsultHandoff = null;
 }

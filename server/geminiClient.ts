@@ -1,7 +1,18 @@
-import { GoogleGenAI } from '@google/genai';
-import type { GenerateContentParameters, GenerateContentResponse, Schema } from '@google/genai';
+import { GoogleGenAI, HarmBlockThreshold, HarmCategory } from '@google/genai';
+import type { GenerateContentParameters, GenerateContentResponse, SafetySetting, Schema } from '@google/genai';
 import type { ZodType } from 'zod';
 import type { AiBackend, AiFailureReason, AiMeta, AiStatus } from '../src/lib/aiMeta';
+
+/**
+ * 医療・外傷相談（「足の骨を折った」「出血」「痛み」等）がセーフティフィルタで誤遮断されないよう、
+ * 明確な高リスクのみブロックする設定を医療アクセシビリティ用途として適用する。
+ */
+export const MEDICAL_ACCESSIBILITY_SAFETY_SETTINGS: SafetySetting[] = [
+  { category: HarmCategory.HARM_CATEGORY_HARASSMENT, threshold: HarmBlockThreshold.BLOCK_ONLY_HIGH },
+  { category: HarmCategory.HARM_CATEGORY_HATE_SPEECH, threshold: HarmBlockThreshold.BLOCK_ONLY_HIGH },
+  { category: HarmCategory.HARM_CATEGORY_SEXUALLY_EXPLICIT, threshold: HarmBlockThreshold.BLOCK_ONLY_HIGH },
+  { category: HarmCategory.HARM_CATEGORY_DANGEROUS_CONTENT, threshold: HarmBlockThreshold.BLOCK_ONLY_HIGH },
+];
 
 /**
  * GAで応答が速い系統。Vertexでの退役は2027-07-21以降。
@@ -187,6 +198,7 @@ export interface JsonRequest<T> {
   responseSchema: Schema;
   validator: ZodType<T>;
   timeoutMs: number;
+  safetySettings?: SafetySetting[];
 }
 
 export type JsonResult<T> = { ok: true; data: T; ai: AiMeta } | { ok: false; ai: AiMeta };
@@ -270,6 +282,7 @@ export function createGeminiRunner(
             systemInstruction: request.systemInstruction,
             responseMimeType: 'application/json',
             responseSchema: request.responseSchema,
+            safetySettings: request.safetySettings ?? MEDICAL_ACCESSIBILITY_SAFETY_SETTINGS,
             abortSignal: controller.signal,
           },
         }),

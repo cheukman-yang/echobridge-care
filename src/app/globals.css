@@ -109,14 +109,72 @@
 
 html,
 body {
+  min-height: 100%;
+  min-height: 100svh;
   background: var(--color-canvas);
   color: var(--color-ink);
+  touch-action: pan-x pan-y;
+  overflow-x: clip;
+  overscroll-behavior-y: none;
+  -webkit-text-size-adjust: 100%;
 }
 
-body {
-  font-family: var(--font-sans);
-  -webkit-font-smoothing: antialiased;
-  text-rendering: optimizeLegibility;
+/*
+ * 通話中（Step 4）・対面診察中（/consult）のように下部ドックと会話タイムラインを1画面へ収める画面用。
+ * 通常時は 100svh / --eb-full-vh に追従し、iOS Safari キーボード表示中のみ --eb-vvh へ縮め、
+ * 収納時は data-eb-keyboard 属性解除とともに即時全高へ戻る。
+ */
+.eb-viewport-dock-screen {
+  min-height: 100vh;
+  min-height: 100svh;
+  height: 100vh;
+  height: 100svh;
+  min-height: var(--eb-full-vh, 100svh);
+  height: var(--eb-full-vh, 100svh);
+}
+
+html[data-eb-keyboard="open"] .eb-viewport-dock-screen {
+  min-height: 0;
+  height: var(--eb-vvh, 100svh);
+}
+
+html[data-eb-keyboard="open"]:has(.eb-viewport-dock-screen),
+html[data-eb-keyboard="open"]:has(.eb-viewport-dock-screen) body,
+html[data-eb-keyboard="open"]:has(.eb-viewport-dock-screen) [data-testid="mobile-app-shell"] {
+  min-height: 0;
+  height: var(--eb-vvh, 100svh);
+  overflow-y: hidden;
+}
+
+/* 入力欄フォーカス中・キーボード表示中のみ、下部入力欄が隠れないようスクロール余白を確保 */
+html[data-eb-kb-pad="active"]:not(:has(.eb-viewport-dock-screen)) [data-testid="mobile-app-shell"] {
+  padding-bottom: var(--eb-kb-pad, 45svh);
+}
+
+html[data-eb-kb-pad="active"] [role="dialog"] .overflow-y-auto {
+  padding-bottom: var(--eb-kb-pad, 40svh);
+}
+
+@layer base {
+  body {
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+  }
+
+  input,
+  textarea,
+  select {
+    font-size: 16px;
+    scroll-margin-top: 5rem;
+    scroll-margin-bottom: 12rem;
+    user-select: text;
+    -webkit-user-select: text;
+    -webkit-touch-callout: default;
+  }
 }
 
 /*
@@ -126,6 +184,9 @@ body {
 input[type="date"],
 input[type="time"] {
   min-width: 0;
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
 }
 
 input::-webkit-date-and-time-value {
@@ -244,7 +305,7 @@ input::-webkit-date-and-time-value {
 
 .animate-action-cue {
   position: relative;
-  animation: eb-gentle-glow 2.8s ease-in-out infinite;
+  animation: eb-gentle-glow 2.2s ease-in-out infinite;
 }
 
 .animate-action-cue:hover,
@@ -258,9 +319,39 @@ input::-webkit-date-and-time-value {
   box-shadow: none;
 }
 
+@keyframes eb-emerald-guide-pulse {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 2px color-mix(in srgb, #10b981 42%, transparent),
+      0 4px 12px -2px color-mix(in srgb, #059669 32%, transparent);
+  }
+  50% {
+    box-shadow:
+      0 0 0 6px color-mix(in srgb, #10b981 55%, transparent),
+      0 8px 20px -2px color-mix(in srgb, #059669 44%, transparent);
+  }
+}
+
+.eb-guide-pulse {
+  position: relative;
+  animation: eb-emerald-guide-pulse 2s ease-in-out infinite;
+}
+
+.eb-guide-pulse:hover,
+.eb-guide-pulse:active {
+  animation-play-state: paused;
+}
+
+.eb-guide-pulse:disabled,
+.eb-guide-pulse[aria-disabled="true"] {
+  animation: none;
+  box-shadow: none;
+}
+
 .eb-spotlight-active {
   border-color: var(--color-voice) !important;
-  animation: eb-spotlight-pulse 3.2s ease-in-out infinite;
+  animation: eb-spotlight-pulse 3s ease-in-out infinite;
 }
 
 .eb-spotlight-muted {
@@ -274,11 +365,12 @@ input::-webkit-date-and-time-value {
 }
 
 .eb-float-arrow {
-  animation: eb-float-y 2.4s ease-in-out infinite;
+  animation: eb-float-y 2.2s ease-in-out infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .animate-action-cue,
+  .eb-guide-pulse,
   .eb-spotlight-active,
   .eb-float-arrow {
     animation: none !important;

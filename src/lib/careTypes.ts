@@ -52,11 +52,11 @@ export const SANDBOX_CLINIC: ClinicCandidate = {
   openNow: true,
   earliestSlotLabel: '本日 30分後〜 案内可能（AI模擬枠）',
   supportedWeekdays: ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'],
-  mapQuery: '東京都千代田区丸の内1-9-1',
+  mapQuery: '東京駅 丸の内北口',
   hours: '9:00〜18:00（ブラウザ内AI模擬受付ボット常時応答）',
   distanceNote: '東京駅丸の内北口 徒歩2分（架空の検証用施設）',
   distanceNoteEn: '2 min walk from Tokyo Sta. North Exit (Fictional sandbox clinic)',
-  features: ['常時ピン留め', '外部発信なし・安全テスト', '日本語音声合成TTS', '日英リアルタイム医療翻訳'],
+  features: ['常時ピン留め', '外部発信なし・安全テスト', '日本語音声読み上げ', '日英リアルタイム医療翻訳'],
   matchReason: '実在の病院へ電話を発信せず、ブラウザ内でGemini AI模擬受付ボットと予約通話を安全に検証できます。',
   matchReasonEn:
     'Safely test an appointment call in your browser with our Gemini AI receptionist — no real phone call is placed.',
@@ -134,7 +134,15 @@ export interface ConsultationSummary {
 }
 
 /** 電話予約ウィザード Step 1 で選べる希望診療科チップ。 */
-export type DepartmentChoice = 'ai_auto' | 'internal' | 'ent' | 'dermatology' | 'pediatrics';
+export type DepartmentChoice =
+  | 'ai_auto'
+  | 'internal'
+  | 'orthopedics'
+  | 'surgery'
+  | 'ent'
+  | 'dermatology'
+  | 'pediatrics'
+  | 'ophthalmology';
 
 /** 対面診察モードにおける医師側の使用言語。 */
 export type DoctorLanguage = 'ja' | 'en';
@@ -154,7 +162,11 @@ export interface SavedConsultationRecord {
   clinicName: string;
   clinicAddress?: string;
   userLanguage: UserLanguage;
+  userLocale?: SupportedLocale;
   doctorLanguage?: DoctorLanguage;
+  doctorLocale?: string;
+  clinicLocale?: string;
+  isOverseasClinic?: boolean;
   turns: ConsultationTurn[];
   summary: ConsultationSummary;
 }
@@ -169,6 +181,7 @@ export interface SavedReservationRecord {
   clinicName: string;
   clinicNameEn?: string;
   address?: string;
+  addressEn?: string;
   phone?: string;
   originLocation?: string;
   date: string | null;
@@ -179,4 +192,6 @@ export interface SavedReservationRecord {
   turns?: SandboxTurn[];
   userLanguage: UserLanguage;
   userLocale?: SupportedLocale;
+  clinicLocale?: string;
+  isOverseasClinic?: boolean;
 }

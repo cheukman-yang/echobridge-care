@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import { BIZ_UDPGothic } from "next/font/google";
+import { IosViewportGuard } from "@/components/IosViewportGuard";
 import { MobileFrameProvider } from "@/contexts/MobileFrameContext";
 import { UserLanguageProvider } from "@/contexts/UserLanguageContext";
 import "./globals.css";
@@ -21,6 +22,10 @@ export const metadata: Metadata = {
 };
 
 export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  maximumScale: 1,
+  userScalable: false,
   themeColor: "#f3f5f5",
   // スマートフォンでキーボードが開いたら、下部の返答欄が隠れないよう画面を縮める。
   interactiveWidget: "resizes-content",
@@ -29,13 +34,14 @@ export const viewport: Viewport = {
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
-    <html lang="ja" className={`${udGothic.variable} h-full`}>
-      <body className="min-h-full bg-subtle">
+    <html lang="ja" className={`${udGothic.variable} min-h-full overflow-x-clip`}>
+      <body className="min-h-screen min-h-[100svh] overflow-x-clip bg-subtle select-none">
         <UserLanguageProvider>
           <MobileFrameProvider>
+            <IosViewportGuard />
             <div
               data-testid="mobile-app-shell"
-              className="mx-auto flex min-h-dvh w-full max-w-md flex-col border-x border-line bg-canvas shadow-xl"
+              className="mx-auto flex min-h-screen min-h-[100svh] w-full max-w-md flex-col overflow-x-clip border-x border-line bg-canvas shadow-xl"
             >
               {children}
             </div>

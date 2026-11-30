@@ -50,25 +50,72 @@ export function legacyLanguageToLocale(language: UserLanguage): SupportedLocale 
   return language === 'en' ? 'en-US' : 'ja-JP';
 }
 
-/** 任意の文字列（'ja', 'en', 'zh-CN', 'yue-Hant-HK', 'fr' 等）を厳密な6言語ロケールへ正規化する。 */
+/** 任意の文字列（'ja', 'en', 'zh-CN', 'cmn-CN', 'yue-HK', 'yue-Hant-HK', 'fr' 等）を厳密な6言語ロケールへ正規化する。 */
 export function normalizeToSupportedLocale(value: unknown): SupportedLocale {
   if (isSupportedLocale(value)) return value;
-  if (value === 'ja') return 'ja-JP';
-  if (value === 'en') return 'en-US';
   if (typeof value === 'string') {
-    const lower = value.toLowerCase();
-    if (lower.startsWith('yue') || lower === 'zh-hk' || lower === 'zh-hant-hk') {
+    const lower = value.trim().replace(/_/g, '-').toLowerCase();
+    if (lower === 'ja' || lower.startsWith('ja-')) return 'ja-JP';
+    if (lower === 'en' || lower.startsWith('en-')) return 'en-US';
+    if (
+      lower === 'yue' ||
+      lower === 'yue-hk' ||
+      lower === 'yue-hant-hk' ||
+      lower === 'zh-hk' ||
+      lower === 'zh-hant-hk' ||
+      lower.startsWith('yue-')
+    ) {
       return 'yue-Hant-HK';
     }
     if (lower.startsWith('cmn') || lower.startsWith('zh')) {
       return 'cmn-Hans-CN';
     }
-    if (lower.startsWith('ko')) return 'ko-KR';
-    if (lower.startsWith('fr')) return 'fr-FR';
-    if (lower.startsWith('en')) return 'en-US';
-    if (lower.startsWith('ja')) return 'ja-JP';
+    if (lower === 'ko' || lower.startsWith('ko-')) return 'ko-KR';
+    if (lower === 'fr' || lower.startsWith('fr-')) return 'fr-FR';
   }
   return DEFAULT_USER_LOCALE;
+}
+
+export type CloudTtsLanguageCode =
+  | 'ja-JP'
+  | 'en-US'
+  | 'cmn-CN'
+  | 'cmn-TW'
+  | 'yue-HK'
+  | 'ko-KR'
+  | 'fr-FR';
+
+export type CloudSttLanguageCode =
+  | 'ja-JP'
+  | 'en-US'
+  | 'cmn-Hans-CN'
+  | 'yue-Hant-HK'
+  | 'ko-KR'
+  | 'fr-FR';
+
+const CLOUD_TTS_CODE_BY_LOCALE: Record<SupportedLocale, CloudTtsLanguageCode> = {
+  'ja-JP': 'ja-JP',
+  'en-US': 'en-US',
+  'cmn-Hans-CN': 'cmn-CN',
+  'yue-Hant-HK': 'yue-HK',
+  'ko-KR': 'ko-KR',
+  'fr-FR': 'fr-FR',
+};
+
+/** 任意の言語コード／エイリアス（台湾標準中国語 zh-TW/cmn-TW 含む）を Cloud Text-to-Speech 用の正規コードへ変換する（ブラウザ安全な純関数）。 */
+export function normalizeCloudTtsLanguageCode(raw?: string | null): CloudTtsLanguageCode {
+  if (typeof raw === 'string') {
+    const normalized = raw.trim().replace(/_/g, '-');
+    if (/^(?:zh|cmn)(?:-(?:hant|tw))?-tw$/i.test(normalized) || /^(?:zh|cmn)-hant-tw$/i.test(normalized)) {
+      return 'cmn-TW';
+    }
+  }
+  return CLOUD_TTS_CODE_BY_LOCALE[normalizeToSupportedLocale(raw)];
+}
+
+/** 任意の6言語コード／エイリアスを Cloud Speech-to-Text 用の正規コードへ変換する（ブラウザ安全な純関数）。 */
+export function normalizeCloudSttLanguageCode(raw?: string | null): CloudSttLanguageCode {
+  return normalizeToSupportedLocale(raw);
 }
 
 const listeners = new Set<() => void>();

@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import FaceToFaceConsultPage from '@/app/consult/page';
 import JoinCallPage from '@/app/join/page';
 import EchoBridgeCareHomePage from '@/app/page';
+import { HomeHistorySection } from '@/components/HomeHistorySection';
+import { SameDayVisitPanel } from '@/components/SameDayVisitPanel';
 import { SandboxCallView } from '@/components/SandboxCallView';
 import { resetCareSpeechCache } from '@/lib/careSpeech';
 import {
@@ -28,6 +30,7 @@ import {
 } from '@/lib/guideStore';
 import { HOME_HUB_RESET_HREF, resetHomeHubStoreForTests } from '@/lib/homeReset';
 import { buildWizardOpeningMessage } from '@/lib/i18n';
+import { FDMA_PROTOCOL_OFFICIAL_SOURCE_JA } from '@/lib/triage/types';
 import { clearUserLanguage, saveUserLanguage, saveUserLocale } from '@/lib/userLanguage';
 import { FakeWebSocket } from '../helpers/fakeWebSocket';
 
@@ -54,14 +57,20 @@ describe('EchoBridge Care 全フェーズ統合UI・双方向言語モード・�
     vi.unstubAllGlobals();
   });
 
-  it('トップ画面（/）は上部ヘッダーの重複言語バーを隠し、「あなたの言語」6言語カード（3×2）＋AI症状トリアージ進行CTA＋控えめなサブ導線のみを表示し、不要なWebSocket接続を一切行わない', () => {
+  it('トップ画面（/）はサブ導線のない1画面シンプル構成（タイトル＋6言語選択カード＋開始ボタンのみ）で表示し、言語カードタップで即座に多言語切替され、Step 0以降から対面診察へ遷移できる', () => {
     render(<EchoBridgeCareHomePage />);
 
     // WebSocket接続がゼロ件であること（npm run dev 単体起動時のコンソール赤エラーゼロ）
     expect(FakeWebSocket.instances).toHaveLength(0);
 
-    // 初期ファーストビューでは上部ヘッダーの重複言語バーが非表示であること
-    expect(screen.queryByTestId('header-locale-switcher')).toBeNull();
+    // 初期ファーストビューでは全画面統一ヘッダー（言語切替・ガイド・リセット）が表示され、下部サブ導線は非表示であること
+    expect(screen.getByTestId('header-locale-switcher')).toBeTruthy();
+    expect(screen.getByTestId('header-guide-toggle-button')).toBeTruthy();
+    expect(screen.getByTestId('header-reset-button')).toBeTruthy();
+    expect(screen.queryByTestId('hub-card-booking')).toBeNull();
+    expect(screen.queryByTestId('hub-card-consult')).toBeNull();
+    expect(screen.queryByTestId('hub-step5-dock')).toBeNull();
+    expect(screen.queryByTestId('hub-history-section')).toBeNull();
 
     expect(screen.getByText('EchoBridge Care')).toBeTruthy();
     expect(screen.getByText('あなたの言語 / Select Your Language')).toBeTruthy();
@@ -72,31 +81,26 @@ describe('EchoBridge Care 全フェーズ統合UI・双方向言語モード・�
     expect(screen.getByTestId('lang-option-ko-KR')).toBeTruthy();
     expect(screen.getByTestId('lang-option-fr-FR')).toBeTruthy();
 
-    // メインCTA「次へ：AI症状トリアージへ進む」のみに animate-action-cue が付与され、サブ導線は控えめに静止していること
+    // メインCTA「次へ：AI症状トリアージへ進む」に穏やかなリングパルス（animate-action-cue）が付与されていること
     const triagePrimaryBtn = screen.getByTestId('hub-card-triage');
     expect(triagePrimaryBtn.textContent).toContain('次へ：AI症状トリアージへ進む');
     expect(triagePrimaryBtn.className).toContain('animate-action-cue');
-
-    const bookingSubBtn = screen.getByTestId('hub-card-booking');
-    expect(bookingSubBtn.className).not.toContain('animate-action-cue');
-    const consultSubLink = screen.getByTestId('hub-card-consult') as HTMLAnchorElement;
-    expect(consultSubLink.getAttribute('href')).toBe('/consult');
-    expect(consultSubLink.className).not.toContain('animate-action-cue');
-    expect(screen.getByTestId('hub-step5-dock')).toBeTruthy();
 
     // 不要な日常連絡や招待参加リンクが存在しないこと
     expect(screen.queryByText('通話の目的')).toBeNull();
     expect(screen.queryByText('日常の連絡')).toBeNull();
     expect(screen.queryByText('招待を受け取った方')).toBeNull();
 
-    // 🇺🇸 English 選択時にスタート画面全体が即座に自然な英語へ切り替わること
+    // 🇺🇸 English 選択時にスタート画面全体と開始ボタンが即座に自然な英語へ切り替わること
     fireEvent.click(screen.getByRole('button', { name: '🇺🇸 English' }));
     expect(screen.getByTestId('hub-card-triage').textContent).toContain(
       'Next: Proceed to AI Symptom Triage',
     );
-    expect(screen.getByTestId('hub-card-consult').textContent).toContain(
-      'Open Face-to-Face Consult Mode',
-    );
+
+    // Step 0 へ進むと、上部ヘッダーから「対面診察へ（/consult）」を引き続き利用できること
+    fireEvent.click(screen.getByTestId('hub-card-triage'));
+    const consultHeaderLink = screen.getByTestId('wizard-header-consult-link') as HTMLAnchorElement;
+    expect(consultHeaderLink.getAttribute('href')).toBe('/consult');
   });
 
   it('/join で明示的にWebSocket接続を試行し失敗した場合でも、無限リトライせず静かに終了する', async () => {
@@ -175,7 +179,7 @@ describe('EchoBridge Care 全フェーズ統合UI・双方向言語モード・�
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
       }
-      if (url.includes('/api/care/tts')) {
+      if (url.includes('/api/tts') || url.includes('/api/care/tts')) {
         return new Response(JSON.stringify({ available: false }), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
@@ -202,26 +206,30 @@ describe('EchoBridge Care 全フェーズ統合UI・双方向言語モード・�
 
     render(<EchoBridgeCareHomePage />);
 
-    // 英語に切り替えて予約ウィザードへ進む
+    // 英語に切り替えて Step 0 経由で予約ウィザード Step 1 へ進む
     fireEvent.click(screen.getByRole('button', { name: '🇺🇸 English' }));
-    fireEvent.click(screen.getByTestId('hub-card-booking'));
+    fireEvent.click(screen.getByTestId('hub-card-triage'));
+    fireEvent.click(screen.getByTestId('step0-fill-standard-button'));
+    fireEvent.click(screen.getByTestId('step0-run-triage-button'));
+    await waitFor(() => {
+      expect(screen.getByTestId('triage-proceed-step1-button')).toBeTruthy();
+    });
+    fireEvent.click(screen.getByTestId('triage-proceed-step1-button'));
 
     // ========== Step 1/4 ==========
     expect(screen.getByTestId('wizard-step-indicator').textContent).toBe('Step 1/4');
     expect(screen.getByTestId('wizard-step-1')).toBeTruthy();
 
-    // 未入力時は [Fill Example] のみが閃光＋マイクロ振動（animate-action-cue）し、次へボタンは静止していること
-    expect(screen.getByTestId('clinic-fill-example-button').className).toContain(
-      'animate-action-cue',
-    );
+    // 必須項目が未入力の間は次へボタンはパルスせず静止し、1つだけガイド吹き出しが表示されていること
+    expect(screen.getByTestId('step1-area-guide')).toBeTruthy();
     expect(screen.getByTestId('wizard-step1-next').className).not.toContain('animate-action-cue');
 
     // [Fill Example] ワンクリックで主訴・希望日時3候補に加えて「希望エリア」と「出発地・スタート地点」も同時に自動入力されること
     fireEvent.click(screen.getByTestId('clinic-fill-example-button'));
     expect(
-      (screen.getByLabelText('1. Symptoms & Specific Request') as HTMLTextAreaElement).value,
+      (screen.getByLabelText(/1\. Symptoms & Specific Request/) as HTMLTextAreaElement).value,
     ).toContain('38°C fever and sore throat');
-    // 入力完了後は [Fill Example] の誘導が消え、[Analyze Symptoms & Find Clinics (Step 2)] に誘導が移ること
+    // 必須項目が満たされた後は次へボタンのみに穏やかなリングパルス（animate-action-cue）が付与されること
     expect(screen.getByTestId('clinic-fill-example-button').className).not.toContain(
       'animate-action-cue',
     );
@@ -230,9 +238,9 @@ describe('EchoBridge Care 全フェーズ統合UI・双方向言語モード・�
     expect((screen.getByTestId('preferred-slot-0') as HTMLInputElement).value).toBe(
       'Today PM (14:00–17:00)',
     );
-    expect(
-      (screen.getByLabelText('4. Preferred Area') as HTMLInputElement).value,
-    ).toBe('Around Shinjuku Station');
+    expect((screen.getByTestId('wizard-area-input') as HTMLInputElement).value).toBe(
+      'Around Shinjuku Station',
+    );
     expect((screen.getByTestId('wizard-origin-input') as HTMLInputElement).value).toBe(
       'Shinjuku Station',
     );
@@ -255,7 +263,7 @@ describe('EchoBridge Care 全フェーズ統合UI・双方向言語モード・�
       'Local Demo Mode (No API Key)',
     );
 
-    // 最上部に [審査・検証用] 模擬クリニックがピン留め表示され、選択ボタンに閃光誘導が付いていること
+    // 最上部に [審査・検証用] 模擬クリニックがピン留め表示され、2段構成ボタンにリングパルス誘導が付いていること
     expect(screen.getByTestId('sandbox-clinic-card').textContent).toContain(
       '[For Review/Testing] EchoBridge Care Mock Clinic',
     );
@@ -268,8 +276,8 @@ describe('EchoBridge Care 全フェーズ統合UI・双方向言語モード・�
     expect(screen.getByTestId('wizard-step-indicator').textContent).toBe('Step 3/4');
     expect(screen.getByTestId('wizard-step-3')).toBeTruthy();
 
-    // Step 1・2から自動生成された最初の用件（主訴＋希望日時3候補）が入っており、通話開始ボタンのみが閃光誘導されていること
-    const intentBox = screen.getByLabelText('Opening Message') as HTMLTextAreaElement;
+    // Step 1・2から自動生成された最初の用件（主訴＋希望日時3候補）が入っており、通話開始ボタンのみがパルス誘導されていること
+    const intentBox = screen.getByLabelText(/Opening Message/) as HTMLTextAreaElement;
     expect(intentBox.value).toContain('38°C fever and sore throat');
     expect(intentBox.value).toContain('#1 Today PM');
     expect(screen.getByTestId('setup-fill-example-button').className).not.toContain(
@@ -279,14 +287,14 @@ describe('EchoBridge Care 全フェーズ統合UI・双方向言語モード・�
       'animate-action-cue',
     );
 
-    // 折りたたみ式の「よく使う文の登録（任意）」を開いて例文挿入・目立つ確定ボタンで保存できること
-    fireEvent.click(screen.getByText('Saved Quick Phrases (Optional)'));
+    // 折りたたみ式の「よく使う文の登録（Optionalバッジ付き）」を開いて例文挿入・クリーン化された確定ボタンで保存できること
+    fireEvent.click(screen.getByText('Saved Quick Phrases'));
     fireEvent.click(screen.getByTestId('insert-example-phrase-button'));
     expect((screen.getByLabelText('Add a Quick Phrase') as HTMLTextAreaElement).value).toContain(
       'I am using an AI voice assistant',
     );
     const confirmAddBtn = screen.getByTestId('confirm-add-custom-phrase-button');
-    expect(confirmAddBtn.textContent).toContain('[✅ Confirm & Save Phrase to List]');
+    expect(confirmAddBtn.textContent).toBe('Confirm & Save Phrase to List');
     fireEvent.click(confirmAddBtn);
 
     // Step 4 通話開始
@@ -302,23 +310,25 @@ describe('EchoBridge Care 全フェーズ統合UI・双方向言語モード・�
     // 通話中の自由入力欄の左横に音声入力（マイク）ボタンが表示されていること
     expect(screen.getByTestId('sandbox-voice-input-button')).toBeTruthy();
 
-    // AI3択回答候補はデフォルトでコンパクトな1行バーに格納され、会話ログを塞がないこと
+    // AI3択回答候補はデフォルトでコンパクトな1行バー（絵文字なし純テキスト＋SVGアイコン1つ）に格納され、会話ログを塞がないこと
     const sandboxToggleSuggestions = screen.getByTestId('sandbox-toggle-suggestions-button');
     expect(sandboxToggleSuggestions.getAttribute('aria-expanded')).toBe('false');
-    expect(sandboxToggleSuggestions.textContent).toContain('💡 Open AI 3-Choice Replies (3) ▲');
+    expect(sandboxToggleSuggestions.textContent).toContain('Open AI 3-Choice Replies (3)');
+    expect(sandboxToggleSuggestions.textContent).not.toContain('💡');
+    expect(sandboxToggleSuggestions.textContent).not.toContain('▲');
     expect(screen.queryByTestId('sandbox-suggestions')).toBeNull();
 
-    // 常時表示バーには標準即答フレーズのみが表示され、長い登録文は「📌 Saved Phrases (1)」トグルボタンで分離されていること
+    // 常時表示バーには標準即答フレーズのみが表示され、長い登録文は「Saved Phrases (2)」トグルボタンで分離されていること
     const quickBar = screen.getByTestId('sandbox-quick-phrases-bar');
     expect(quickBar.textContent).not.toContain('I am using an AI voice assistant');
     expect(quickBar.textContent).toContain('Yes, please');
     expect(quickBar.textContent).toContain('One moment, please');
-    expect(quickBar.textContent).toContain('Could you repeat that slowly?');
+    expect(quickBar.textContent).not.toContain('Could you repeat that slowly?');
     expect(quickBar.textContent).toContain('Using text-to-speech voice');
     expect(screen.queryByTestId('sandbox-saved-phrases-panel')).toBeNull();
 
     const toggleSavedBtn = screen.getByTestId('sandbox-toggle-saved-phrases-button');
-    expect(toggleSavedBtn.textContent).toContain('📌 Saved Phrases (2)');
+    expect(toggleSavedBtn.textContent).toBe('Saved Phrases (2)');
     fireEvent.click(toggleSavedBtn);
     const savedPanel = screen.getByTestId('sandbox-saved-phrases-panel');
     expect(savedPanel.textContent).toContain(DEFAULT_CARE_CUSTOM_PHRASE_TEXT.en);
@@ -327,16 +337,14 @@ describe('EchoBridge Care 全フェーズ統合UI・双方向言語モード・�
     // 標準即答フレーズをワンタップ送信できること
     fireEvent.click(screen.getByRole('button', { name: 'Yes, please' }));
     await waitFor(() => {
-      expect(screen.getByText('はい、お願いいたします。')).toBeTruthy();
+      expect(screen.getByText('はい、お願いします')).toBeTruthy();
     });
 
-    // 通話終了 → 完了ページ1（病院への経路案内）➔ 完了ページ2（Google Calendar 予約登録 ＆ 対話ログ）の2ステップ分割
+    // 通話終了 → 統合された1画面の予約完了サマリー（経路案内・持ち物・Google Calendar・折りたたみ対話ログ・対面診察引き継ぎ）
     fireEvent.click(screen.getByRole('button', { name: /End Call & Review/ }));
 
     await waitFor(() => {
       expect(screen.getByTestId('sandbox-call-completed')).toBeTruthy();
-      expect(screen.getByTestId('sandbox-completed-page-1')).toBeTruthy();
-      expect(screen.queryByTestId('sandbox-completed-page-2')).toBeNull();
       expect(screen.getByTestId('reservation-saved-banner')).toBeTruthy();
       expect(screen.getByTestId('directions-origin-label').textContent).toContain(
         'Shinjuku Station',
@@ -346,34 +354,42 @@ describe('EchoBridge Care 全フェーズ統合UI・双方向言語モード・�
       expect(directionsLink.href).toContain('https://www.google.com/maps/dir/');
       const parsedDirUrl = new URL(directionsLink.href);
       expect(parsedDirUrl.searchParams.get('origin')).toBe('Shinjuku Station');
-    });
 
-    // [次へ：Google Calendar 予約登録へ進む →] ボタンで完了ページ2へ進む
-    fireEvent.click(screen.getByTestId('sandbox-completed-next-button'));
-
-    await waitFor(() => {
-      expect(screen.getByTestId('sandbox-completed-page-2')).toBeTruthy();
-      expect(screen.queryByTestId('sandbox-completed-page-1')).toBeNull();
+      // Google Calendar プレビューは初期状態ではデフォルト展開され、トグル操作で折りたたみ・再展開できること
+      expect(screen.getByTestId('sandbox-calendar-accordion')).toBeTruthy();
       expect(screen.getByText(/Google Calendar Preview/)).toBeTruthy();
+      const calendarToggle = screen.getByTestId('sandbox-calendar-toggle-button');
+      expect(calendarToggle.getAttribute('aria-expanded')).toBe('true');
+      expect(screen.getByTestId('sandbox-calendar-panel')).toBeTruthy();
+      expect(screen.getByRole('button', { name: /Add to Google Calendar/i })).toBeTruthy();
+      fireEvent.click(calendarToggle);
+      expect(calendarToggle.getAttribute('aria-expanded')).toBe('false');
+      expect(screen.queryByTestId('sandbox-calendar-panel')).toBeNull();
+      fireEvent.click(calendarToggle);
+      expect(calendarToggle.getAttribute('aria-expanded')).toBe('true');
+      expect(screen.getByTestId('sandbox-calendar-panel')).toBeTruthy();
+
+      expect(screen.getByTestId('completed-items-to-bring')).toBeTruthy();
 
       // 予約通話の対話ログアコーディオンが表示され、会話履歴を確認できること
       const transcriptDetails = screen.getByTestId('sandbox-call-transcript-details');
       expect(transcriptDetails.textContent).toContain(
         'View Booking Call Transcript (Saved Locally)',
       );
-      expect(transcriptDetails.textContent).toContain('はい、お願いいたします。');
+      expect(transcriptDetails.textContent).toContain('はい、お願いします');
 
+      // 対面診察モード引き継ぎボタンは画面下部スティッキー固定フッターに常時表示されること
+      const stickyFooter = screen.getByTestId('completed-sticky-handoff-footer');
+      expect(stickyFooter.className).toContain('sticky');
+      expect(stickyFooter.className).toContain('bottom-0');
       const handoffLink = screen.getByTestId('handoff-to-consult-link') as HTMLAnchorElement;
+      expect(stickyFooter.contains(handoffLink)).toBe(true);
       expect(handoffLink.getAttribute('href')).toBe('/consult');
       expect(handoffLink.className).toContain('animate-action-cue');
-      expect(handoffLink.textContent).toContain(
-        '🩺 Arrived at the Clinic: Open Face-to-Face Mode (Carry Over Booking Info)',
+      expect(handoffLink.textContent).toBe(
+        'Arrived at the Clinic: Open Face-to-Face Mode (Carry Over Booking Info)',
       );
     });
-
-    // 「経路案内に戻る」で完了ページ1に戻れること
-    fireEvent.click(screen.getByTestId('sandbox-completed-back-button'));
-    expect(screen.getByTestId('sandbox-completed-page-1')).toBeTruthy();
 
     // localStorage に予約情報（出発地・対話ログ含む）が確実に保存されていること
     expect(window.localStorage.getItem(RESERVATION_STORAGE_KEY)).toBeTruthy();
@@ -408,7 +424,7 @@ describe('EchoBridge Care 全フェーズ統合UI・双方向言語モード・�
 
     let simCount = 0;
     const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
-      if (url.includes('/api/care/tts')) {
+      if (url.includes('/api/tts') || url.includes('/api/care/tts')) {
         return new Response(JSON.stringify({ available: false }), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
@@ -521,20 +537,15 @@ describe('EchoBridge Care 全フェーズ統合UI・双方向言語モード・�
     );
     expect(screen.queryByTestId('lang-pair-ja_en')).toBeNull();
 
-    // 予約記録がある未読み込み状態では「予約情報を読み込む」ボタンのみが閃光誘導され、「次へ進む」へ切り替わること
-    expect(screen.getByTestId('apply-reservation-handoff-button').className).toContain(
-      'animate-action-cue',
-    );
-    expect(screen.getByTestId('consult-setup-next-button').className).not.toContain(
-      'animate-action-cue',
-    );
-    fireEvent.click(screen.getByTestId('apply-reservation-handoff-button'));
+    // 1画面につき1つのガイド吹き出し＋主要次へCTAのみが穏やかにパルスし、予約情報を読み込んで次へ進めること
+    expect(screen.getByTestId('consult-prep1-guide')).toBeTruthy();
     expect(screen.getByTestId('apply-reservation-handoff-button').className).not.toContain(
       'animate-action-cue',
     );
     expect(screen.getByTestId('consult-setup-next-button').className).toContain(
       'animate-action-cue',
     );
+    fireEvent.click(screen.getByTestId('apply-reservation-handoff-button'));
     fireEvent.click(screen.getByTestId('consult-setup-next-button'));
 
     // ========== 準備 Step 2/2: 症状・アレルギーメモ ＆ 登録文確認 ==========
@@ -542,7 +553,7 @@ describe('EchoBridge Care 全フェーズ統合UI・双方向言語モード・�
     expect(screen.getByTestId('consult-setup-step-2')).toBeTruthy();
     expect(screen.queryByTestId('consult-setup-step-1')).toBeNull();
     expect(
-      (screen.getByLabelText('最初に医師へ見せる主訴メモ（任意）') as HTMLTextAreaElement).value,
+      (screen.getByLabelText(/最初に医師へ見せる主訴メモ/) as HTMLTextAreaElement).value,
     ).toBe('昨日の夜から38度の熱と喉の痛みがあります。');
 
     // 「戻る」で準備 Step 1/2 に戻り、再度 Step 2/2 に進めること
@@ -551,13 +562,13 @@ describe('EchoBridge Care 全フェーズ統合UI・双方向言語モード・�
     fireEvent.click(screen.getByTestId('consult-setup-next-button'));
     expect(screen.getByTestId('consult-setup-step-2')).toBeTruthy();
 
-    // アレルギーメモを入力して [診察を開始する（机上平置きUIへ）] で診察画面へ
+    // アレルギーメモを入力して「診察を開始する（机上平置きUIへ）」で診察画面へ
     fireEvent.change(screen.getByTestId('consult-allergy-input'), {
       target: { value: 'ペニシリン系アレルギーなし' },
     });
     const startConsultBtn = screen.getByTestId('start-consult-button');
     expect(startConsultBtn.className).toContain('animate-action-cue');
-    expect(startConsultBtn.textContent).toContain('[診察を開始する（机上平置きUIへ）]');
+    expect(startConsultBtn.textContent).toBe('診察を開始する（机上平置きUIへ）');
     fireEvent.click(startConsultBtn);
 
     // ========== 診察中（ワイド化された吹き出しタイムライン ＋ デフォルト格納3択バー ＋ 1行中央アクションバー） ==========
@@ -566,15 +577,15 @@ describe('EchoBridge Care 全フェーズ統合UI・双方向言語モード・�
       expect(screen.queryByTestId('consult-setup-step-2')).toBeNull();
     });
 
-    // ページ最上部ヘッダー右上の重複した「診察終了」ボタンが削除されていること（中央バーの「✅ 診察終了・要約へ」のみ）
+    // ページ最上部ヘッダー右上の重複した「診察終了」ボタンが削除されていること（中央バーの「診察終了・要約へ」のみ）
     expect(screen.queryByRole('button', { name: '診察終了' })).toBeNull();
 
-    // 中央アクションバーが横並び1行（grid-cols-2 gap-2）に圧縮されていること
+    // 中央アクションバーが横並び1行（grid-cols-2 gap-2）に圧縮され、絵文字なし純テキスト＋SVGアイコン1つになっていること
     const centralBar = screen.getByTestId('consult-central-action-bar');
     expect(centralBar.className).toContain('grid-cols-2');
     expect(centralBar.className).toContain('gap-2');
-    expect(screen.getByTestId('simulate-doctor-button').textContent).toBe('🤖 次の質問(デモ用)');
-    expect(screen.getByTestId('end-consult-bar-button').textContent).toBe('✅ 診察終了・要約へ');
+    expect(screen.getByTestId('simulate-doctor-button').textContent).toBe('次の質問(デモ用)');
+    expect(screen.getByTestId('end-consult-bar-button').textContent).toBe('診察終了・要約へ');
 
     // 上部ステータスに動作モードバッジ「ローカルデモ応答（APIキー不要）」が表示されていること
     expect(screen.getByTestId('care-ai-mode-badge').textContent).toContain(
@@ -605,26 +616,29 @@ describe('EchoBridge Care 全フェーズ統合UI・双方向言語モード・�
       '本日はどのような症状でしょうか？いつ頃から痛みますか？',
     );
 
-    // 医師発言到着直後は、タイムラインを隠さないよう AI3択回答候補はデフォルトで閉じた1行バーになり、閃光＋マイクロ振動（animate-action-cue）で誘導されること！
+    // 医師発言到着直後は、タイムラインを隠さないよう AI3択回答候補はデフォルトで閉じた1行バーになり、リングパルスで誘導されること
     const drawerToggleBtn = screen.getByTestId('toggle-suggestions-drawer-button');
     expect(drawerToggleBtn.getAttribute('aria-expanded')).toBe('false');
     expect(drawerToggleBtn.className).toContain('animate-action-cue');
     expect(screen.getByTestId('suggestions-drawer-title').textContent).toBe(
-      '💡 AI3択回答候補を開く（3件） ▲',
+      'AI3択回答候補を開く（3件）',
     );
     expect(screen.queryByTestId('consult-suggestions')).toBeNull();
 
-    // 3択バーが誘導中の間、中央バーの「🤖 次の質問(デモ用)」は非ハイライト状態（誘導は1箇所のみ）であること
+    // 3択バーが誘導中の間、中央バーの「次の質問(デモ用)」は非ハイライト状態（誘導は1箇所のみ）であること
     const nextQuestionBtn = screen.getByTestId('simulate-doctor-button');
     expect(nextQuestionBtn.getAttribute('data-highlighted')).toBe('false');
+    expect(nextQuestionBtn.className).toContain('bg-surface');
+    expect(nextQuestionBtn.className).not.toContain('bg-emerald-600');
+    expect(nextQuestionBtn.className).not.toContain('eb-guide-pulse');
     expect(nextQuestionBtn.className).not.toContain('animate-action-cue');
 
-    // ユーザーが「💡 AI3択回答候補を開く（3件） ▲」をタップしたときだけ3択が展開されること
+    // ユーザーが「AI3択回答候補を開く（3件）」をタップしたときだけ3択が展開されること
     fireEvent.click(drawerToggleBtn);
     expect(drawerToggleBtn.getAttribute('aria-expanded')).toBe('true');
     expect(drawerToggleBtn.className).not.toContain('animate-action-cue');
     expect(screen.getByTestId('suggestions-drawer-title').textContent).toBe(
-      '💡 AI3択回答候補を閉じる（3件） ▼',
+      'AI3択回答候補を閉じる（3件）',
     );
     expect(screen.getByTestId('consult-suggestions')).toBeTruthy();
 
@@ -643,31 +657,42 @@ describe('EchoBridge Care 全フェーズ統合UI・双方向言語モード・�
       '昨日の夜から喉の痛みがあり、今朝は38.0度の熱がありました。',
     );
 
-    // 患者が回答送信した直後は「🤖 次の質問(デモ用)」ボタンのみが閃光＋マイクロ振動（animate-action-cue）で誘導されること！
+    // 患者が回答送信した直後は「返答送信済み（上の「次の質問(デモ用)」へ）」が表示され、「次の質問(デモ用)」ボタンが強調エメラルド配色＋リング枠＋穏やかなパルスで誘導されること
+    expect(screen.getByTestId('suggestions-drawer-title').textContent).toBe(
+      '返答送信済み（上の「次の質問(デモ用)」へ）',
+    );
     expect(nextQuestionBtn.getAttribute('data-highlighted')).toBe('true');
+    expect(nextQuestionBtn.className).toContain('bg-emerald-600');
+    expect(nextQuestionBtn.className).toContain('ring-4');
+    expect(nextQuestionBtn.className).toContain('ring-emerald-300/80');
+    expect(nextQuestionBtn.className).toContain('eb-guide-pulse');
     expect(nextQuestionBtn.className).toContain('animate-action-cue');
     expect(drawerToggleBtn.className).not.toContain('animate-action-cue');
 
-    // 「🤖 次の質問(デモ用)」を押すと次の医師発言がタイムラインに追加され、再び閉じた1行3択バーに閃光誘導が移ること
+    // 「次の質問(デモ用)」を押すと次の医師発言がタイムラインに追加され、強調スタイルから元の通常スタイルへ戻ること
     fireEvent.click(nextQuestionBtn);
 
     await waitFor(() => {
       expect(screen.getByTestId('patient-doctor-transcript').textContent).toContain(
         '現在飲んでいるお薬やアレルギーはありますか？',
       );
-      expect(drawerToggleBtn.getAttribute('aria-expanded')).toBe('false');
-      expect(drawerToggleBtn.className).toContain('animate-action-cue');
+      const refreshedDrawerToggleBtn = screen.getByTestId('toggle-suggestions-drawer-button');
+      expect(refreshedDrawerToggleBtn.getAttribute('aria-expanded')).toBe('false');
+      expect(refreshedDrawerToggleBtn.className).toContain('animate-action-cue');
       expect(screen.getByTestId('suggestions-drawer-title').textContent).toBe(
-        '💡 AI3択回答候補を開く（3件） ▲',
+        'AI3択回答候補を開く（3件）',
       );
       expect(nextQuestionBtn.getAttribute('data-highlighted')).toBe('false');
+      expect(nextQuestionBtn.className).toContain('bg-surface');
+      expect(nextQuestionBtn.className).not.toContain('bg-emerald-600');
+      expect(nextQuestionBtn.className).not.toContain('eb-guide-pulse');
       expect(nextQuestionBtn.className).not.toContain('animate-action-cue');
     });
     // これまでの医師・患者の複数往復吹き出しがすべてタイムライン内に保持されていること
     expect(timelineLog.textContent).toContain('本日はどのような症状でしょうか？いつ頃から痛みますか？');
     expect(timelineLog.textContent).toContain('現在飲んでいるお薬やアレルギーはありますか？');
 
-    // 診察画面の即答フレーズバー：常時表示バーには即答フレーズのみが表示され、登録文は「📌 登録文（1件）」トグルで展開されること
+    // 診察画面の即答フレーズバー：常時表示バーには即答フレーズのみが表示され、登録文は「登録文（1件）」トグルで展開されること
     const consultQuickBar = screen.getByTestId('consult-quick-phrases-bar');
     expect(consultQuickBar.textContent).not.toContain('筆談とテキスト読み上げで受診しています。');
     expect(consultQuickBar.textContent).toContain('はい');
@@ -677,15 +702,15 @@ describe('EchoBridge Care 全フェーズ統合UI・双方向言語モード・�
     expect(screen.queryByTestId('consult-saved-phrases-panel')).toBeNull();
 
     const consultSavedToggle = screen.getByTestId('consult-toggle-saved-phrases-button');
-    expect(consultSavedToggle.textContent).toContain('📌 登録文（1件）');
+    expect(consultSavedToggle.textContent).toBe('登録文（1件）');
     fireEvent.click(consultSavedToggle);
     expect(screen.getByTestId('consult-saved-phrases-panel').textContent).toContain(
       '筆談とテキスト読み上げで受診しています。',
     );
 
     fireEvent.click(screen.getByRole('button', { name: '少しゆっくり話してください' }));
-    expect(screen.getByTestId('doctor-patient-message').textContent).toContain(
-      '少しゆっくりお話しいただけますでしょうか',
+    expect(screen.getByTestId('doctor-patient-message').textContent).toBe(
+      '少しゆっくり話してください',
     );
     // 即答フレーズ送信直後も3択ドロワーが格納状態のままで、ワンタップ進行ボタンが閃光誘導されること
     expect(drawerToggleBtn.getAttribute('aria-expanded')).toBe('false');
@@ -715,7 +740,7 @@ describe('EchoBridge Care 全フェーズ統合UI・双方向言語モード・�
 
   it('海外受診モード（✈️ 患者: 日本語 ⇄ 医師: English）の双方向通訳表示と、再診指示なし時の手動カレンダー折りたたみUIが動作する', async () => {
     const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
-      if (url.includes('/api/care/tts')) {
+      if (url.includes('/api/tts') || url.includes('/api/care/tts')) {
         return new Response(JSON.stringify({ available: false }), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
@@ -778,7 +803,8 @@ describe('EchoBridge Care 全フェーズ統合UI・双方向言語モード・�
 
     render(<FaceToFaceConsultPage />);
 
-    // ヘッダーで外国語（🇺🇸 English）を選ぶと「🇺🇸 患者: English ⇄ 医師: 日本語」と「✈️ 患者: 日本語 ⇄ 医師: English」が動的に表示される
+    // ヘッダードロップダウンで外国語（🇺🇸 English）を選ぶと「🇺🇸 患者: English ⇄ 医師: 日本語」と「✈️ 患者: 日本語 ⇄ 医師: English」が動的に表示される
+    fireEvent.click(screen.getByTestId('header-locale-dropdown-trigger'));
     fireEvent.click(screen.getByTestId('header-locale-en-US'));
     expect(screen.getByTestId('lang-pair-en_ja').textContent).toContain(
       '🇺🇸 患者: English ⇄ 医師: 日本語',
@@ -798,8 +824,8 @@ describe('EchoBridge Care 全フェーズ統合UI・双方向言語モード・�
       expect(screen.getByTestId('consult-step-2')).toBeTruthy();
     });
 
-    // Gemini 応答時は「Gemini AI 応答中」バッジが表示されること
-    expect(screen.getByTestId('care-ai-mode-badge').textContent).toContain('Gemini AI 応答中');
+    // Gemini 応答時は「Gemini AI 接続済」バッジが表示されること
+    expect(screen.getByTestId('care-ai-mode-badge').textContent).toContain('Gemini AI 接続済');
 
     // 下部（患者側）タイムライン吹き出しに医師の英語発言と日本語訳の両方が表示されること
     expect(screen.getByTestId('patient-doctor-english').textContent).toContain(
@@ -829,7 +855,7 @@ describe('EchoBridge Care 全フェーズ統合UI・双方向言語モード・�
 
     expect(screen.queryByTestId('followup-calendar-link')).toBeNull();
     const expandBtn = screen.getByTestId('expand-manual-followup-button');
-    expect(expandBtn.textContent).toContain('＋ 必要に応じて次回の受診予定を手動で登録する');
+    expect(expandBtn.textContent).toBe('必要に応じて次回の受診予定を手動で登録する');
 
     // ボタンを押すと手動登録フォームと Google Calendar ボタンが展開されること
     fireEvent.click(expandBtn);
@@ -842,7 +868,7 @@ describe('EchoBridge Care 全フェーズ統合UI・双方向言語モード・�
 
     // /api/sandbox-reception を意図的にネットワーク例外にしてフォールバックも同時検証
     const failingFetch = vi.fn(async (url: string) => {
-      if (url.includes('/api/care/tts')) {
+      if (url.includes('/api/tts') || url.includes('/api/care/tts')) {
         return new Response(JSON.stringify({ available: false }), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
@@ -863,12 +889,12 @@ describe('EchoBridge Care 全フェーズ統合UI・双方向言語モード・�
       </StrictMode>,
     );
 
-    // 開始直後は800ms呼び出しインジケーターが表示される
+    // 開始直後は呼び出しインジケーター（約2.5秒）が表示される
     expect(screen.getByTestId('sandbox-dialing-indicator')).toBeTruthy();
 
-    // 800ms経過後、Strict Mode のクリーンアップに握りつぶされることなくローカルフォールバック応答へ進むこと
+    // 呼び出し演出経過後、Strict Mode のクリーンアップに握りつぶされることなくローカルフォールバック応答へ進むこと
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(850);
+      await vi.advanceTimersByTimeAsync(2600);
     });
 
     expect(screen.queryByTestId('sandbox-dialing-indicator')).toBeNull();
@@ -876,23 +902,47 @@ describe('EchoBridge Care 全フェーズ統合UI・双方向言語モード・�
       screen.getByText(/お電話ありがとうございます。EchoBridge Care 模擬クリニックでございます/),
     ).toBeTruthy();
 
-    // 初回受付発言の直後は「💡 AI3択回答候補を開く（3件） ▲」バーが閃光＋マイクロ振動（animate-action-cue）で誘導され、タップで展開できること
+    // 初回受付発言の直後は「AI3択回答候補を開く（3件）」バーがリングパルス（animate-action-cue）で誘導され、インバウンド保険証・パスポート3択に展開できること
     const sandboxToggleBtn = screen.getByTestId('sandbox-toggle-suggestions-button');
     expect(sandboxToggleBtn.getAttribute('aria-expanded')).toBe('false');
     expect(sandboxToggleBtn.className).toContain('animate-action-cue');
-    expect(sandboxToggleBtn.textContent).toContain('💡 AI3択回答候補を開く（3件） ▲');
+    expect(sandboxToggleBtn.textContent).toContain('AI3択回答候補を開く（3件）');
+    expect(sandboxToggleBtn.textContent).not.toContain('💡');
+    expect(sandboxToggleBtn.textContent).not.toContain('▲');
 
     fireEvent.click(sandboxToggleBtn);
     expect(sandboxToggleBtn.getAttribute('aria-expanded')).toBe('true');
+    const firstSlotBtn = screen.getByRole('button', {
+      name: /明日の午前10時30分でお願いいたします/,
+    });
+    expect(firstSlotBtn).toBeTruthy();
+
+    // 日時を選ぶと次のターンでインバウンド対応のシンプルかつ自然な保険証・パスポート案内と3択候補が提示されること
+    await act(async () => {
+      fireEvent.click(firstSlotBtn);
+      await vi.advanceTimersByTimeAsync(200);
+    });
     expect(
-      screen.getByRole('button', { name: /明日の午前10時30分でお願いいたします/ }),
+      screen.getByText(
+        /健康保険証（または資格確認書）はお持ちですか？観光などで保険証がない場合は、パスポートとお支払い手段をご持参ください。/,
+      ),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByTestId('sandbox-toggle-suggestions-button'));
+    expect(
+      screen.getByRole('button', { name: /日本の健康保険証を持参します/ }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole('button', { name: /観光客のためパスポートと海外旅行保険証を持参します/ }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole('button', { name: /保険未加入のためパスポート持参で自費診療を希望します/ }),
     ).toBeTruthy();
   });
 
   it('英語モード時の対面診察画面（/consult）で医師発言ボックスのヘッダーが Doctor’s Question (Translated for Patient) になる', async () => {
     saveUserLanguage('en');
     const fetchMock = vi.fn(async (url: string) => {
-      if (url.includes('/api/care/tts')) {
+      if (url.includes('/api/tts') || url.includes('/api/care/tts')) {
         return new Response(JSON.stringify({ available: false }), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
@@ -917,7 +967,7 @@ describe('EchoBridge Care 全フェーズ統合UI・双方向言語モード・�
 
   it('日本語モード Step 1 の「例を入力」で希望エリア（新宿駅周辺）と出発地（新宿駅）も同時自動入力され、診察後「トップへ戻る」で初期2択ハブ画面に確実にリセットされる', async () => {
     const fetchMock = vi.fn(async (url: string) => {
-      if (url.includes('/api/care/tts')) {
+      if (url.includes('/api/tts') || url.includes('/api/care/tts')) {
         return new Response(JSON.stringify({ available: false }), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
@@ -947,17 +997,21 @@ describe('EchoBridge Care 全フェーズ統合UI・双方向言語モード・�
 
     // Next.js ルートキャッシュと同様に EchoBridgeCareHomePage が予約ウィザード途中の状態で保持されているケースを再現
     const homeView = render(<EchoBridgeCareHomePage />);
-    fireEvent.click(screen.getByTestId('hub-card-booking'));
+    fireEvent.click(screen.getByTestId('hub-card-triage'));
+    fireEvent.click(screen.getByTestId('step0-fill-standard-button'));
+    fireEvent.click(screen.getByTestId('step0-run-triage-button'));
+    await waitFor(() => {
+      expect(screen.getByTestId('triage-proceed-step1-button')).toBeTruthy();
+    });
+    fireEvent.click(screen.getByTestId('triage-proceed-step1-button'));
     expect(screen.getByTestId('wizard-step-1')).toBeTruthy();
 
     // 日本語モードで「例を入力」を押すと、希望エリア＝新宿駅周辺・出発地＝新宿駅まで同時入力されること
     fireEvent.click(screen.getByTestId('clinic-fill-example-button'));
-    expect(
-      (screen.getByLabelText('4. 希望エリア') as HTMLInputElement).value,
-    ).toBe('新宿駅周辺');
+    expect((screen.getByTestId('wizard-area-input') as HTMLInputElement).value).toBe('新宿駅周辺');
     expect((screen.getByTestId('wizard-origin-input') as HTMLInputElement).value).toBe('新宿駅');
 
-    // 別ルート（/consult）で診察を完了して「トップへ戻る」をクリックした際、キャッシュされたウィザード画面ではなく初期2択ハブ画面（home-hub）へ確実にリセットされること
+    // 別ルート（/consult）で診察を完了して「トップへ戻る」をクリックした際、キャッシュされたウィザード画面ではなく初期スタート画面（home-hub）へ確実にリセットされること
     const consultView = render(<FaceToFaceConsultPage />);
     fireEvent.click(screen.getByTestId('consult-setup-next-button'));
     fireEvent.click(screen.getByTestId('start-consult-button'));
@@ -974,12 +1028,11 @@ describe('EchoBridge Care 全フェーズ統合UI・双方向言語モード・�
 
     expect(screen.getByTestId('home-hub')).toBeTruthy();
     expect(screen.queryByTestId('wizard-step-1')).toBeNull();
-    expect(screen.getByTestId('hub-card-booking')).toBeTruthy();
-    expect(screen.getByTestId('hub-card-consult')).toBeTruthy();
+    expect(screen.getByTestId('hub-card-triage')).toBeTruthy();
 
     // さらに /?reset=1 クエリパラメータ経由の直接遷移でもハブへリセットされ、URLクエリがクリーン化されること
-    fireEvent.click(screen.getByTestId('hub-card-booking'));
-    expect(screen.getByTestId('wizard-step-1')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('hub-card-triage'));
+    expect(screen.getByTestId('wizard-step-0')).toBeTruthy();
     homeView.unmount();
 
     window.history.replaceState(null, '', '/?reset=1');
@@ -1048,12 +1101,19 @@ describe('EchoBridge Care 全フェーズ統合UI・双方向言語モード・�
 
     // 1. 予約ウィザード Step 1 & Step 3
     const homeView = render(<EchoBridgeCareHomePage />);
-    fireEvent.click(screen.getByTestId('hub-card-booking'));
+    fireEvent.click(screen.getByTestId('hub-card-triage'));
+    fireEvent.click(screen.getByTestId('step0-fill-standard-button'));
+    fireEvent.click(screen.getByTestId('step0-run-triage-button'));
+    await waitFor(() => {
+      expect(screen.getByTestId('triage-proceed-step1-button')).toBeTruthy();
+    });
+    fireEvent.click(screen.getByTestId('triage-proceed-step1-button'));
 
+    const symptomsTextarea = screen.getByLabelText(/1\. 主訴・具体的な要件/) as HTMLTextAreaElement;
+    fireEvent.change(symptomsTextarea, { target: { value: '' } });
     const step1PolishBtn = screen.getByTestId('step1-ai-polish-button') as HTMLButtonElement;
     expect(step1PolishBtn.disabled).toBe(true);
 
-    const symptomsTextarea = screen.getByLabelText('1. 主訴・具体的な要件') as HTMLTextAreaElement;
     fireEvent.change(symptomsTextarea, {
       target: { value: 'きのうの夜から38度の熱とのどが痛い。今日みたい' },
     });
@@ -1071,7 +1131,9 @@ describe('EchoBridge Care 全フェーズ統合UI・双方向言語モード・�
     });
     expect(symptomsTextarea.value).toContain('（咳も少しあります）');
 
-    // Step 2 -> Step 3 へ進む
+    // 必須の希望エリア・希望タイミングを選択して Step 2 -> Step 3 へ進む
+    fireEvent.click(screen.getByTestId('area-preset-chip-0'));
+    fireEvent.click(screen.getByTestId('time-filter-earliest'));
     fireEvent.click(screen.getByTestId('wizard-step1-next'));
     await waitFor(() => {
       expect(screen.getByTestId('select-sandbox-clinic-button')).toBeTruthy();
@@ -1079,13 +1141,18 @@ describe('EchoBridge Care 全フェーズ統合UI・双方向言語モード・�
     fireEvent.click(screen.getByTestId('select-sandbox-clinic-button'));
 
     const step3PolishBtn = screen.getByTestId('step3-ai-polish-button') as HTMLButtonElement;
-    const intentTextarea = screen.getByLabelText('最初に伝える用件') as HTMLTextAreaElement;
+    const intentTextarea = screen.getByLabelText(/最初に伝える用件/) as HTMLTextAreaElement;
     fireEvent.change(intentTextarea, { target: { value: '' } });
     expect(step3PolishBtn.disabled).toBe(true);
+
+    // 空欄で通話開始を押すとエラーメッセージが表示され通話遷移をブロックすること
+    fireEvent.click(screen.getByTestId('wizard-step3-start-call'));
+    expect(screen.getByTestId('step3-intent-error')).toBeTruthy();
 
     fireEvent.change(intentTextarea, {
       target: { value: 'きのうから熱とのどが痛いので初診予約したい' },
     });
+    expect(screen.queryByTestId('step3-intent-error')).toBeNull();
     expect(step3PolishBtn.disabled).toBe(false);
     fireEvent.click(step3PolishBtn);
     await waitFor(() => {
@@ -1107,7 +1174,7 @@ describe('EchoBridge Care 全フェーズ統合UI・双方向言語モード・�
     expect(consultPolishBtn.disabled).toBe(true);
 
     const consultTextarea = screen.getByLabelText(
-      '最初に医師へ見せる主訴メモ（任意）',
+      /最初に医師へ見せる主訴メモ/,
     ) as HTMLTextAreaElement;
     fireEvent.change(consultTextarea, {
       target: { value: 'きのうの夜からのどが痛くて熱がある。アレルギーなし' },
@@ -1127,7 +1194,7 @@ describe('EchoBridge Care 全フェーズ統合UI・双方向言語モード・�
 
   it('Google Maps 経路案内と周辺地図の一致・即答フレーズバーの右スワイプUI・再診時刻未指定時の終日カレンダーURLが正しく動作する', async () => {
     const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
-      if (url.includes('/api/care/tts')) {
+      if (url.includes('/api/tts') || url.includes('/api/care/tts')) {
         return new Response(JSON.stringify({ available: false }), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
@@ -1241,16 +1308,16 @@ describe('EchoBridge Care 全フェーズ統合UI・双方向言語モード・�
       expect(screen.getByTestId('sandbox-call-completed')).toBeTruthy();
     });
 
-    // 画面上の表示名はそのまま維持しつつ、Google Maps URL には架空施設名・架空ビル名を含めず同一住所を渡していること
-    expect(screen.getByTestId('sandbox-call-completed').textContent).toContain(
-      '[審査・検証用] EchoBridge Care 模擬クリニック',
-    );
+    // 画面上の表示名・住所はそのまま維持しつつ、Google Maps URL には実在ランドマーク（東京駅 丸の内北口）を渡していること
+    const completedText = screen.getByTestId('sandbox-call-completed').textContent ?? '';
+    expect(completedText).toContain('[審査・検証用] EchoBridge Care 模擬クリニック');
+    expect(completedText).toContain('東京都千代田区丸の内1-9-1 丸の内メディカルプラザ 3階');
     const dirLink = screen.getByTestId('maps-directions-link') as HTMLAnchorElement;
     const areaLink = screen.getByTestId('maps-area-search-link') as HTMLAnchorElement;
     const dirDestination = new URL(dirLink.href).searchParams.get('destination');
     const areaQuery = new URL(areaLink.href).searchParams.get('query');
-    expect(dirDestination).toBe('東京都千代田区丸の内1-9-1');
-    expect(areaQuery).toBe('東京都千代田区丸の内1-9-1');
+    expect(dirDestination).toBe('東京駅 丸の内北口');
+    expect(areaQuery).toBe('東京駅 丸の内北口');
     expect(dirDestination).toBe(areaQuery);
     sandboxView.unmount();
 
@@ -1293,7 +1360,7 @@ describe('EchoBridge Care 全フェーズ統合UI・双方向言語モード・�
 
   it('第7フェーズ検証①：通話中（SandboxCallView）の音声入力ボタン（非対応案内 ＆ Web Speech API 認識入力）と未確定登録文の自動追加が動作する', async () => {
     const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
-      if (url.includes('/api/care/tts')) {
+      if (url.includes('/api/tts') || url.includes('/api/care/tts')) {
         return new Response(JSON.stringify({ available: false }), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
@@ -1336,7 +1403,13 @@ describe('EchoBridge Care 全フェーズ統合UI・双方向言語モード・�
 
     // Step 1 -> Step 2 -> Step 3 で確定ボタンを押さずに登録文を入力したまま「通話開始」を押す
     const homeView = render(<EchoBridgeCareHomePage />);
-    fireEvent.click(screen.getByTestId('hub-card-booking'));
+    fireEvent.click(screen.getByTestId('hub-card-triage'));
+    fireEvent.click(screen.getByTestId('step0-fill-standard-button'));
+    fireEvent.click(screen.getByTestId('step0-run-triage-button'));
+    await waitFor(() => {
+      expect(screen.getByTestId('triage-proceed-step1-button')).toBeTruthy();
+    });
+    fireEvent.click(screen.getByTestId('triage-proceed-step1-button'));
     fireEvent.click(screen.getByTestId('clinic-fill-example-button'));
     fireEvent.click(screen.getByTestId('wizard-step1-next'));
 
@@ -1345,9 +1418,9 @@ describe('EchoBridge Care 全フェーズ統合UI・双方向言語モード・�
     });
     fireEvent.click(screen.getByTestId('select-sandbox-clinic-button'));
 
-    // 目立つ確定ボタンが表示されていること、かつ確定ボタンを押さずに「通話開始」しても未確定ドラフトが自動保存されること
-    expect(screen.getByTestId('confirm-add-custom-phrase-button').textContent).toContain(
-      '[✅ 登録文を確定してリストに追加]',
+    // 目立つ確定ボタン（絵文字・括弧なし純テキスト）が表示されていること、かつ確定ボタンを押さずに「通話開始」しても未確定ドラフトが自動保存されること
+    expect(screen.getByTestId('confirm-add-custom-phrase-button').textContent).toBe(
+      '登録文を確定してリストに追加',
     );
     fireEvent.change(screen.getByLabelText('新しい文を登録'), {
       target: { value: '保険証と医療証を持参します。' },
@@ -1355,8 +1428,8 @@ describe('EchoBridge Care 全フェーズ統合UI・双方向言語モード・�
     fireEvent.click(screen.getByTestId('wizard-step3-start-call'));
 
     await waitFor(() => {
-      expect(screen.getByTestId('sandbox-toggle-saved-phrases-button').textContent).toContain(
-        '📌 登録文（2件）',
+      expect(screen.getByTestId('sandbox-toggle-saved-phrases-button').textContent).toBe(
+        '登録文（2件）',
       );
     });
     fireEvent.click(screen.getByTestId('sandbox-toggle-saved-phrases-button'));
@@ -1411,7 +1484,7 @@ describe('EchoBridge Care 全フェーズ統合UI・双方向言語モード・�
 
   it('第7フェーズ検証②：診察中の「✨ AI整形」と「📤 医師へ表示」の分離・再診カレンダーの医療機関住所反映・診察後トップ復帰時のステート完全リセットが動作する', async () => {
     const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
-      if (url.includes('/api/care/tts')) {
+      if (url.includes('/api/tts') || url.includes('/api/care/tts')) {
         return new Response(JSON.stringify({ available: false }), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
@@ -1483,8 +1556,8 @@ describe('EchoBridge Care 全フェーズ統合UI・双方向言語モード・�
     await waitFor(() => {
       expect(screen.getByTestId('consult-step-2')).toBeTruthy();
     });
-    expect(screen.getByTestId('consult-toggle-saved-phrases-button').textContent).toContain(
-      '📌 登録文（2件）',
+    expect(screen.getByTestId('consult-toggle-saved-phrases-button').textContent).toBe(
+      '登録文（2件）',
     );
 
     // 診察中下部バー：「✨ AI整形」と「📤 医師へ表示」が独立した2ボタンになっていること
@@ -1542,16 +1615,17 @@ describe('EchoBridge Care 全フェーズ統合UI・双方向言語モード・�
       expect(screen.getByTestId('consult-step-indicator').textContent).toBe('準備 Step 1/2');
     });
 
-    // さらにトップハブの「🩺 診察室で使う」カード押下でも確実に初期状態（準備 Step 1/2）になること
+    // さらに Step 0 ヘッダーの「対面診察へ」リンク押下でも確実に初期状態（準備 Step 1/2）になること
     fireEvent.click(screen.getByTestId('consult-setup-next-button'));
     expect(screen.getByTestId('consult-setup-step-2')).toBeTruthy();
-    fireEvent.click(screen.getByTestId('hub-card-consult'));
+    fireEvent.click(screen.getByTestId('hub-card-triage'));
+    fireEvent.click(screen.getByTestId('wizard-header-consult-link'));
     await waitFor(() => {
       expect(screen.getByTestId('consult-setup-step-1')).toBeTruthy();
     });
   });
 
-  it('第7フェーズ検証③：トップハブ画面下部の「📋 過去の予約・受診記録」セクションから履歴確認・再予約引き継ぎ・対面診察引き継ぎが動作する', async () => {
+  it('第7フェーズ検証③：HomeHistorySection コンポーネントから履歴確認・再予約コールバック・対面診察引き継ぎが動作し、トップ画面自体はクリーンに維持される', async () => {
     saveReservationRecord({
       id: 'res-hist-1',
       createdAt: '2026-11-12T09:00:00.000Z',
@@ -1587,12 +1661,8 @@ describe('EchoBridge Care 全フェーズ統合UI・双方向言語モード・�
       },
     });
 
-    render(
-      <>
-        <EchoBridgeCareHomePage />
-        <FaceToFaceConsultPage />
-      </>,
-    );
+    const rebookSpy = vi.fn();
+    const histView = render(<HomeHistorySection onStartRebooking={rebookSpy} />);
 
     const historySection = screen.getByTestId('hub-history-section');
     expect(historySection).toBeTruthy();
@@ -1609,29 +1679,31 @@ describe('EchoBridge Care 全フェーズ統合UI・双方向言語モード・�
     expect(listPanel.textContent).toContain('処方：解熱鎮痛薬（5日分）');
     expect(listPanel.textContent).toContain('新宿駅前クリニック');
 
-    // 1. 受診履歴から「対面診察へ」を押すと、対面診察モードが準備 Step 2/2（病院名・主訴セット済み）へ引き継がれること
+    // 1. 予約履歴から「再予約へ」を押すと、症状・出発地ペイロードが渡されること
+    fireEvent.click(screen.getByTestId('history-rebook-reservation-res-hist-1'));
+    expect(rebookSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        symptomsMemo: '3日前からの咳と微熱',
+        originLocation: '新宿駅',
+      }),
+    );
+
+    // 2. 受診履歴から「対面診察へ」を押して FaceToFaceConsultPage をマウントすると、準備 Step 2/2（病院名・主訴セット済み）へ引き継がれること
     fireEvent.click(screen.getByTestId('history-handoff-consult-con-hist-1'));
+    histView.unmount();
+
+    render(<FaceToFaceConsultPage />);
     await waitFor(() => {
       expect(screen.getByTestId('consult-setup-step-2')).toBeTruthy();
       expect(
-        (screen.getByLabelText('最初に医師へ見せる主訴メモ（任意）') as HTMLTextAreaElement).value,
+        (screen.getByLabelText(/最初に医師へ見せる主訴メモ/) as HTMLTextAreaElement).value,
       ).toBe('昨夜からの咽頭痛と38度の発熱');
-    });
-
-    // 2. 予約履歴から「再予約へ」を押すと、電話予約ウィザード Step 1 に症状・出発地が自動引き継ぎされること
-    fireEvent.click(screen.getByTestId('history-rebook-reservation-res-hist-1'));
-    await waitFor(() => {
-      expect(screen.getByTestId('wizard-step-1')).toBeTruthy();
-      expect(
-        (screen.getByLabelText('1. 主訴・具体的な要件') as HTMLTextAreaElement).value,
-      ).toBe('3日前からの咳と微熱');
-      expect((screen.getByTestId('wizard-origin-input') as HTMLInputElement).value).toBe('新宿駅');
     });
   });
 
   it('最終ピンポイント修正検証：英語UIを含む自由入力欄の2段ワイド化（上段w-full入力＋下段3ボタン）と、初回localStorage未設定時のデフォルト登録文1件プリセット（削除時は0件尊重）が動作する', async () => {
     const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
-      if (url.includes('/api/care/tts')) {
+      if (url.includes('/api/tts') || url.includes('/api/care/tts')) {
         return new Response(JSON.stringify({ available: false }), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
@@ -1692,17 +1764,17 @@ describe('EchoBridge Care 全フェーズ統合UI・双方向言語モード・�
     fireEvent.click(screen.getByTestId('consult-setup-next-button'));
     expect(screen.getByText(DEFAULT_CARE_CUSTOM_PHRASE_TEXT.ja)).toBeTruthy();
 
-    // 診察開始すると最初から「📌 登録文（1件）」が利用できること
+    // 診察開始すると最初から「登録文（1件）」が利用できること
     fireEvent.click(screen.getByTestId('start-consult-button'));
     await waitFor(() => {
       expect(screen.getByTestId('consult-step-2')).toBeTruthy();
     });
-    expect(screen.getByTestId('consult-toggle-saved-phrases-button').textContent).toContain(
-      '📌 登録文（1件）',
+    expect(screen.getByTestId('consult-toggle-saved-phrases-button').textContent).toBe(
+      '登録文（1件）',
     );
     consultView.unmount();
 
-    // 2. 英語UIに切り替え：英語デフォルト登録文1件がプリセットされ、診察中・通話中の両方で「上段w-full入力欄 ＋ 下段3ボタン」の2段ワイドレイアウトになっていること
+    // 2. 英語UIに切り替え：英語デフォルト登録文1件がプリセットされ、診察中・通話中の両方で「上段w-full入力欄 ＋ 下段3ボタン（絵文字なし純テキスト＋SVGアイコン1つ）」の2段ワイドレイアウトになっていること
     saveUserLanguage('en');
 
     const enConsultView = render(<FaceToFaceConsultPage />);
@@ -1713,20 +1785,23 @@ describe('EchoBridge Care 全フェーズ統合UI・双方向言語モード・�
     await waitFor(() => {
       expect(screen.getByTestId('consult-step-2')).toBeTruthy();
     });
-    expect(screen.getByTestId('consult-toggle-saved-phrases-button').textContent).toContain(
-      '📌 Saved Phrases (1)',
+    expect(screen.getByTestId('consult-toggle-saved-phrases-button').textContent).toBe(
+      'Saved Phrases (1)',
     );
 
     const consultInputContainer = screen.getByTestId('consult-active-input-container');
     const consultInput = screen.getByLabelText('Message for the doctor') as HTMLInputElement;
     const consultActionRow = screen.getByTestId('consult-active-action-row');
     expect(consultInput.className).toContain('w-full');
-    expect(consultInputContainer.firstElementChild).toBe(consultInput);
+    expect(consultInputContainer.firstElementChild?.contains(consultInput)).toBe(true);
     expect(consultInputContainer.lastElementChild).toBe(consultActionRow);
     expect(consultActionRow.children).toHaveLength(3);
-    expect(consultActionRow.children[0]?.textContent).toContain('🎤 Voice');
-    expect(consultActionRow.children[1]?.textContent).toContain('✨ AI Polish');
-    expect(consultActionRow.children[2]?.textContent).toContain('📤 Show to Doctor');
+    expect(consultActionRow.children[0]?.textContent).toBe('Voice');
+    expect(consultActionRow.children[1]?.textContent).toBe('AI Polish');
+    expect(consultActionRow.children[2]?.textContent).toBe('Show to Doctor');
+    expect(consultActionRow.children[0]?.querySelectorAll('svg')).toHaveLength(1);
+    expect(consultActionRow.children[1]?.querySelectorAll('svg')).toHaveLength(1);
+    expect(consultActionRow.children[2]?.querySelectorAll('svg')).toHaveLength(1);
 
     // ユーザーが準備画面に戻ってプリセット登録文を削除（個別「削除」または「すべて削除」）した場合は 0件 が維持され復活しないこと
     enConsultView.unmount();
@@ -1741,12 +1816,12 @@ describe('EchoBridge Care 全フェーズ統合UI・双方向言語モード・�
     await waitFor(() => {
       expect(screen.getByTestId('consult-step-2')).toBeTruthy();
     });
-    expect(screen.getByTestId('consult-toggle-saved-phrases-button').textContent).toContain(
-      '📌 登録文（0件）',
+    expect(screen.getByTestId('consult-toggle-saved-phrases-button').textContent).toBe(
+      '登録文（0件）',
     );
     deleteTestView.unmount();
 
-    // 3. 通話画面（SandboxCallView）でも英語UI時に2段ワイドレイアウト（上段w-full入力欄 ＋ 下段 [🎤 Voice, ✨ AI Polish, 📤 Send]）とAI整形編集→送信が動作すること
+    // 3. 通話画面（SandboxCallView）でも英語UI時に2段ワイドレイアウト（上段w-full入力欄 ＋ 下段 [Voice, AI Polish, Send]）とAI整形編集→送信が動作すること
     clearCustomPhrases();
     saveUserLanguage('en');
 
@@ -1763,20 +1838,23 @@ describe('EchoBridge Care 全フェーズ統合UI・双方向言語モード・�
       expect(screen.getByText(/When would you like to come in/)).toBeTruthy();
     });
 
-    expect(screen.getByTestId('sandbox-toggle-saved-phrases-button').textContent).toContain(
-      '📌 Saved Phrases (1)',
+    expect(screen.getByTestId('sandbox-toggle-saved-phrases-button').textContent).toBe(
+      'Saved Phrases (1)',
     );
 
     const sandboxContainer = screen.getByTestId('sandbox-active-input-container');
     const sandboxInput = document.getElementById('sandbox-free-input') as HTMLInputElement;
     const sandboxActionRow = screen.getByTestId('sandbox-active-action-row');
     expect(sandboxInput.className).toContain('w-full');
-    expect(sandboxContainer.firstElementChild).toBe(sandboxInput);
+    expect(sandboxContainer.firstElementChild?.contains(sandboxInput)).toBe(true);
     expect(sandboxContainer.lastElementChild).toBe(sandboxActionRow);
     expect(sandboxActionRow.children).toHaveLength(3);
-    expect(sandboxActionRow.children[0]?.textContent).toContain('🎤 Voice');
-    expect(sandboxActionRow.children[1]?.textContent).toContain('✨ AI Polish');
-    expect(sandboxActionRow.children[2]?.textContent).toContain('📤 Send');
+    expect(sandboxActionRow.children[0]?.textContent).toBe('Voice');
+    expect(sandboxActionRow.children[1]?.textContent).toBe('AI Polish');
+    expect(sandboxActionRow.children[2]?.textContent).toBe('Send');
+    expect(sandboxActionRow.children[0]?.querySelectorAll('svg')).toHaveLength(1);
+    expect(sandboxActionRow.children[1]?.querySelectorAll('svg')).toHaveLength(1);
+    expect(sandboxActionRow.children[2]?.querySelectorAll('svg')).toHaveLength(1);
 
     fireEvent.change(sandboxInput, { target: { value: 'tomorrow 10:30 am please' } });
     fireEvent.click(screen.getByTestId('sandbox-active-polish-button'));
@@ -1828,37 +1906,42 @@ describe('EchoBridge Care 全フェーズ統合UI・双方向言語モード・�
       }),
     );
 
-    // 1. トップページの最上部ファーストビューに「あなたの言語（6言語 3×2 グリッド）」と浮動ガイドバッジが配置されていること
+    // 1. トップページの最上部ファーストビューにアプリタイトル・「あなたの言語（6言語 3×2 グリッド）」・1つだけのガイド吹き出しが配置されていること
     const hubView = render(<EchoBridgeCareHomePage />);
     const homeContainer = screen.getByTestId('home-hub').firstElementChild as HTMLElement;
     const topLanguageHero = screen.getByTestId('hub-top-language-hero');
-    expect(homeContainer.firstElementChild).toBe(topLanguageHero);
+    expect(homeContainer.contains(topLanguageHero)).toBe(true);
     expect(screen.getByTestId('hub-language-guide')).toBeTruthy();
     expect(screen.getByTestId('lang-option-fr-FR').textContent).toContain('🇫🇷 Français');
 
-    // フランス語を選択すると、浮動ガイドバッジが「② AI症状トリアージへ進む」へ自動移動し、微細な触覚フィードバックが発火すること
+    // フランス語を選択すると、言語選択ガイド吹き出しが自動的に消え、開始ボタンがフランス語＋リングパルスで誘導されること
     fireEvent.click(screen.getByTestId('lang-option-fr-FR'));
     expect(vibrateSpy).toHaveBeenCalled();
     expect(screen.queryByTestId('hub-language-guide')).toBeNull();
-    expect(screen.getByTestId('hub-mode-guide').textContent?.toLowerCase()).toContain('triage ia');
+    expect(screen.getByTestId('hub-card-triage').textContent?.toLowerCase()).toContain('triage ia');
+    expect(screen.getByTestId('hub-card-triage').className).toContain('animate-action-cue');
 
-    // ガイドの「×」で非表示化（localStorage 永続保存）＆ヘッダーの「? Guide」ボタンからいつでも再表示できること
-    fireEvent.click(screen.getByTestId('hub-mode-guide-dismiss'));
+    // Step 0 へ進むと1つのガイド吹き出しが表示され、「×」で非表示化（localStorage 永続保存）＆ヘッダーの「Guide」ボタンからいつでも再表示できること
+    fireEvent.click(screen.getByTestId('hub-card-triage'));
+    expect(screen.getByTestId('step0-floating-guide')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('step0-floating-guide-dismiss'));
     expect(window.localStorage.getItem(GUIDE_DISMISSED_STORAGE_KEY)).toBe('1');
-    expect(screen.queryByTestId('hub-mode-guide')).toBeNull();
+    expect(screen.queryByTestId('step0-floating-guide')).toBeNull();
 
     fireEvent.click(screen.getByTestId('header-guide-toggle-button'));
     expect(window.localStorage.getItem(GUIDE_DISMISSED_STORAGE_KEY)).toBeNull();
-    expect(screen.getByTestId('hub-mode-guide')).toBeTruthy();
+    expect(screen.getByTestId('step0-floating-guide')).toBeTruthy();
+    hubView.unmount();
 
-    // 当日受診モード（Step 5）がフランス語UIになりつつ、受付提示カード上段は病院日本語（ja-JP）を維持すること
+    // 当日受診モード（SameDayVisitPanel）がフランス語UIになりつつ、受付提示カード上段は病院日本語（ja-JP）を維持すること
+    const step5View = render(<SameDayVisitPanel defaultExpanded={false} />);
     fireEvent.click(screen.getByTestId('step5-toggle-button'));
     expect(screen.getByTestId('reception-card-ja').textContent).toContain('ja-JP');
     expect(screen.getByTestId('reception-card-ja').textContent).toContain('受付をお願いします');
     expect(screen.getByTestId('reception-card-user').textContent).toContain('Français');
-    hubView.unmount();
+    step5View.unmount();
 
-    // 2. 通話画面（SandboxCallView）がフランス語（fr-FR）で全ボタン・即答フレーズを表示すること
+    // 2. 通話画面（SandboxCallView）がフランス語（fr-FR）で全ボタン・即答フレーズを絵文字なしで表示すること
     saveUserLocale('fr-FR');
     const callView = render(
       <SandboxCallView
@@ -1871,14 +1954,20 @@ describe('EchoBridge Care 全フェーズ統合UI・双方向言語モード・�
 
     await waitFor(() => {
       expect(screen.getByTestId('sandbox-toggle-suggestions-button').textContent).toContain(
-        '💡 Ouvrir les 1 réponses IA suggérées ▲',
+        'Ouvrir les 1 réponses IA suggérées',
+      );
+      expect(screen.getByTestId('sandbox-toggle-suggestions-button').textContent).not.toContain(
+        '💡',
+      );
+      expect(screen.getByTestId('sandbox-toggle-suggestions-button').textContent).not.toContain(
+        '▲',
       );
     });
     expect(screen.getByTestId('sandbox-quick-phrases-bar').textContent).toContain(
       'Oui, s’il vous plaît',
     );
-    expect(screen.getByTestId('sandbox-send-button').textContent).toContain('📤 Envoyer');
-    expect(screen.getByTestId('sandbox-active-polish-button').textContent).toContain('✨ Polir IA');
+    expect(screen.getByTestId('sandbox-send-button').textContent).toBe('Envoyer');
+    expect(screen.getByTestId('sandbox-active-polish-button').textContent).toBe('Polir IA');
     callView.unmount();
 
     // 3. 対面診察モード（/consult）の言語ペア＆画面全体UIが 6言語（fr-FR）に動的連動すること
@@ -1960,9 +2049,13 @@ describe('EchoBridge Care 全フェーズ統合UI・双方向言語モード・�
               objective_symptom_memo_user: '어젯밤부터 38도 발열 및 인후통',
               grounded_protocols: [
                 {
-                  symptom_code: 'fever',
-                  protocol_id: 'MHLW-7119-101',
-                  protocol_source: '厚生労働省・総務省消防庁『#7119 緊急度判定プロトコル』',
+                  symptom_code: 'fever_mild',
+                  protocol_source: FDMA_PROTOCOL_OFFICIAL_SOURCE_JA,
+                  guide_symptom_ref: '症候13「発熱（成人）」',
+                  phone_symptom_ref: '症候14「発熱（成人）」',
+                  phone_category: 'non-A',
+                  symptom_classification_ja: '受診ガイド 症候13 / 電話相談 症候14「発熱（成人）」',
+                  symptom_classification_user: '수진가이드 증후 13 / 전화상담 증후 14 「발열(성인)」',
                   urgency_level: 'STANDARD',
                   is_red_flag: false,
                   label_ja: '発熱・咽頭痛',
@@ -2020,34 +2113,47 @@ describe('EchoBridge Care 全フェーズ統合UI・双方向言語モード・�
     fireEvent.click(screen.getByTestId('lang-option-ko-KR'));
     fireEvent.click(screen.getByTestId('hub-card-triage'));
 
-    // Step 0 段階的動的ガイド検証：①未入力 -> ②入力後（公的プロトコル照合ボタン） -> ③照合完了後（Step 1 進行CTA）
-    expect(screen.getByTestId('step0-floating-guide').textContent).toContain('①');
+    // Step 0 ガイド＆専用結果ビュー切替検証：未入力時1つの吹き出し -> 入力後は吹き出しが消え照合CTAがパルス -> 照合完了後は入力欄が隠れ専用結果ビューに切り替わること
+    expect(screen.getByTestId('step0-floating-guide')).toBeTruthy();
+    expect(screen.getByTestId('step0-run-triage-button').className).not.toContain(
+      'animate-action-cue',
+    );
     expect(screen.queryByTestId('use-gps-button')).toBeNull();
     expect(screen.queryByTestId('unified-preferred-timing-section')).toBeNull();
 
     fireEvent.click(screen.getByTestId('step0-fill-standard-button'));
-    expect(screen.getByTestId('step0-floating-guide').textContent).toContain('②');
+    expect(screen.queryByTestId('step0-floating-guide')).toBeNull();
+    expect(screen.getByTestId('step0-run-triage-button').className).toContain(
+      'animate-action-cue',
+    );
 
     fireEvent.click(screen.getByTestId('step0-run-triage-button'));
     await waitFor(() => {
       expect(screen.getByTestId('triage-proceed-step1-button')).toBeTruthy();
     });
-    expect(screen.getByTestId('step0-floating-guide').textContent).toContain('③');
+    expect(screen.queryByTestId('step0-symptoms-input')).toBeNull();
+    expect(screen.getByTestId('step0-edit-symptoms-button')).toBeTruthy();
+    expect(screen.getByTestId('triage-proceed-step1-button').className).toContain(
+      'animate-action-cue',
+    );
 
     // Step 1（受診条件：GPS・希望エリア・希望日時）へ進む
     fireEvent.click(screen.getByTestId('triage-proceed-step1-button'));
     expect(screen.getByTestId('wizard-step-1')).toBeTruthy();
 
-    // GPS現在地取得ボタンの動作検証（韓国語ラベルで座標が自動入力されること）
+    // GPS現在地取得ボタンの動作検証（初期状態では未選択 aria-pressed="false"、取得成功後に選択状態 aria-pressed="true" になり座標が反映されること）
     const gpsBtn = screen.getByTestId('use-gps-button');
+    expect(gpsBtn.getAttribute('aria-pressed')).toBe('false');
     expect(gpsBtn.textContent).toContain('현재 위치 사용 (GPS)');
     fireEvent.click(gpsBtn);
     expect(getCurrentPositionMock).toHaveBeenCalledTimes(1);
+    expect(gpsBtn.getAttribute('aria-pressed')).toBe('true');
     const areaInput = document.getElementById('wizard-area') as HTMLInputElement;
     expect(areaInput.value).toContain('35.681');
     expect(areaInput.value).toContain('139.767');
 
     // Step 2 -> Step 3 へ進み、韓国語UIが完全同期されつつ病院向け日本語読み上げプレビューに自然な敬語で1回だけ希望日時が含まれること
+    fireEvent.click(screen.getByTestId('time-filter-earliest'));
     fireEvent.click(screen.getByTestId('wizard-step1-next'));
     await waitFor(() => {
       expect(screen.getByTestId('wizard-step-2')).toBeTruthy();
@@ -2251,6 +2357,7 @@ describe('EchoBridge Care 全フェーズ統合UI・双方向言語モード・�
     expect((screen.getByTestId('wizard-origin-input') as HTMLInputElement).value).toBe('新宿駅');
 
     // フランス語（fr-FR）に切り替えた場合も1個のボタンから仏語駅名ペアが一括入力され、3チップに収まること
+    fireEvent.click(screen.getByTestId('header-locale-dropdown-trigger'));
     fireEvent.click(screen.getByTestId('header-locale-fr-FR'));
     expect(screen.queryByTestId('area-preset-chip-3')).toBeNull();
     fireEvent.click(screen.getByTestId('area-fill-example-button'));
@@ -2260,6 +2367,7 @@ describe('EchoBridge Care 全フェーズ統合UI・双方向言語モード・�
     expect((screen.getByTestId('wizard-origin-input') as HTMLInputElement).value).toBe(
       'Gare de Shinjuku',
     );
+    fireEvent.click(screen.getByTestId('header-locale-dropdown-trigger'));
     fireEvent.click(screen.getByTestId('header-locale-ja-JP'));
     homeView.unmount();
 
@@ -2274,7 +2382,7 @@ describe('EchoBridge Care 全フェーズ統合UI・双方向言語モード・�
     );
     const headerRow = screen.getByTestId('sandbox-quick-phrases-header');
     expect(headerRow.textContent).toContain('即答フレーズ（ワンタップ伝達）：');
-    expect(headerRow.textContent).toContain('📌 登録文');
+    expect(headerRow.textContent).toContain('登録文');
     const quickScroll = screen.getByTestId('sandbox-quick-phrases-scroll-container');
     expect(quickScroll.className).toContain('overflow-x-auto');
     expect(quickScroll.className).toContain('touch-pan-x');
@@ -2284,6 +2392,7 @@ describe('EchoBridge Care 全フェーズ統合UI・双方向言語モード・�
 
     // 4. /consult 完了時のサマリー画面で広東語（yue-Hant-HK）選択時に 🇭🇰 広東語 / 🇯🇵 日本語訳が正しく対表示されること
     const consultView = render(<FaceToFaceConsultPage />);
+    fireEvent.click(screen.getByTestId('header-locale-dropdown-trigger'));
     fireEvent.click(screen.getByTestId('header-locale-yue-Hant-HK'));
     fireEvent.click(screen.getByTestId('consult-setup-next-button'));
     fireEvent.click(screen.getByTestId('consult-fill-example-button'));
@@ -2302,6 +2411,317 @@ describe('EchoBridge Care 全フェーズ統合UI・双方向言語モード・�
     expect(summaryText).toContain('處方藥物：');
     expect(summaryText).not.toContain('Chief Complaint');
     consultView.unmount();
+  });
+
+  it('対面診察モード（患者: ja-JP × 医師: yue-Hant-HK）で上部医師UI・翻訳・AI医師発話・TTS言語コード（yue-HK / ja-JP）が英語へ落ちないこと', async () => {
+    const audioInstances: Array<{
+      onplaying: (() => void) | null;
+      onended: (() => void) | null;
+      onerror: (() => void) | null;
+      pause: ReturnType<typeof vi.fn>;
+      play: ReturnType<typeof vi.fn>;
+    }> = [];
+    class FakeAudio {
+      onplaying: (() => void) | null = null;
+      onended: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      pause = vi.fn();
+      play = vi.fn(async () => {});
+      constructor() {
+        audioInstances.push(this);
+      }
+    }
+    vi.stubGlobal('Audio', FakeAudio);
+
+    const consultPayloads: Array<{
+      action?: string;
+      doctorLocale?: string;
+      patientLocale?: string;
+    }> = [];
+    const ttsPayloads: Array<{ text: string; languageCode: string; voice: string }> = [];
+
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.includes('/api/tts') || url.includes('/api/care/tts')) {
+        const ttsBody = JSON.parse(String(init?.body ?? '{}')) as {
+          text: string;
+          languageCode: string;
+          voice: string;
+        };
+        ttsPayloads.push(ttsBody);
+        return new Response(
+          JSON.stringify({
+            available: true,
+            audio: btoa('cantonese-mp3-bytes'),
+            mimeType: 'audio/mpeg',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+
+      const body = JSON.parse(String(init?.body ?? '{}')) as {
+        action?: string;
+        doctorLocale?: string;
+        patientLocale?: string;
+      };
+      consultPayloads.push(body);
+      if (body.action === 'simulate_doctor') {
+        return new Response(
+          JSON.stringify({
+            doctorJa: '本日はどのような症状でしょうか？いつ頃から始まりましたか？',
+            doctorEn: '請問今日邊度唔舒服？幾時開始有症狀？',
+            suggestions: [
+              {
+                text: '尋晚開始喉嚨痛，今朝探熱發燒38.0度。',
+                displayText: '昨日の夜から喉の痛みがあり、今朝は38.0度の熱がありました。',
+                tag: '昨夜・発熱あり',
+              },
+              {
+                text: '兩三日前開始有啲唔舒服。',
+                displayText: '2〜3日前から体調が悪いです。',
+                tag: '数日前から',
+              },
+              {
+                text: '今朝先開始痛，未探熱。',
+                displayText: '今朝から痛みが出ましたが、まだ検温していません。',
+                tag: '今朝・未検温',
+              },
+            ],
+            ai: { source: 'gemini', model: 'gemini-2.5-flash' },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('{}', { status: 200 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const view = render(<FaceToFaceConsultPage />);
+
+    // ヘッダーから 繁體中文・廣東話 を選択し、「✈️ 患者: 日本語 ⇄ 医師: 繁體中文（廣東話）」を選択
+    fireEvent.click(screen.getByTestId('header-locale-dropdown-trigger'));
+    fireEvent.click(screen.getByTestId('header-locale-yue-Hant-HK'));
+    expect(screen.getByTestId('lang-pair-ja_en').textContent).toContain(
+      '✈️ 患者: 日本語 ⇄ 医師: 繁體中文（廣東話）',
+    );
+    fireEvent.click(screen.getByTestId('lang-pair-ja_en'));
+
+    fireEvent.click(screen.getByTestId('consult-setup-next-button'));
+    fireEvent.click(screen.getByTestId('start-consult-button'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('consult-step-2')).toBeTruthy();
+      expect(ttsPayloads.length).toBeGreaterThanOrEqual(1);
+    });
+
+    // API ペイロードに patientLocale: 'ja-JP', doctorLocale: 'yue-Hant-HK' が渡っていること
+    expect(consultPayloads[0]).toMatchObject({
+      action: 'simulate_doctor',
+      patientLocale: 'ja-JP',
+      doctorLocale: 'yue-Hant-HK',
+    });
+
+    // 医師発言の自動 TTS が広東語テキスト＋yue-HK で呼ばれること
+    expect(ttsPayloads[0]).toEqual({
+      text: '請問今日邊度唔舒服？幾時開始有症狀？',
+      languageCode: 'yue-HK',
+      voice: 'male',
+    });
+    audioInstances[0]?.onended?.();
+
+    // 上部180度医師側パネルのラベルがすべて広東語・繁体字で表示され、英語（Doctor View / Type / Play Audio）が残らないこと
+    const doctorArea = screen.getByTestId('doctor-rotated-area');
+    expect(screen.getByTestId('doctor-view-badge').textContent).toBe('醫生畫面（患者傳達內容）');
+    expect(screen.getByTestId('doctor-voice-input-button').textContent).toContain('醫生語音輸入');
+    expect(screen.getByTestId('doctor-manual-toggle-button').textContent).toBe('手動輸入');
+    expect(doctorArea.textContent).not.toMatch(/Doctor View|Doctor Voice Input|Play Audio|Type \(/);
+
+    fireEvent.click(screen.getByTestId('doctor-manual-toggle-button'));
+    expect(screen.getByTestId('doctor-manual-send-button').textContent).toBe('以醫生身份發送');
+
+    // 即答フレーズ「はい」をタップすると、医師画面へ広東語「係呀」が表示され、「播放語音」＆ yue-HK TTS が呼ばれること
+    fireEvent.click(screen.getByRole('button', { name: 'はい' }));
+    expect(screen.getByTestId('doctor-patient-message').textContent).toBe('係呀');
+    expect(screen.getByTestId('doctor-play-audio-button').textContent).toBe('播放語音');
+
+    await waitFor(() => {
+      expect(ttsPayloads[1]).toEqual({
+        text: '係呀',
+        languageCode: 'yue-HK',
+        voice: 'female',
+      });
+    });
+    audioInstances[1]?.onended?.();
+
+    // 医師側の「播放語音」ボタン押下で広東語テキスト + yue-HK が呼ばれること
+    fireEvent.click(screen.getByTestId('doctor-play-audio-button'));
+    await waitFor(() => {
+      expect(ttsPayloads[2]).toEqual({
+        text: '係呀',
+        languageCode: 'yue-HK',
+        voice: 'female',
+      });
+    });
+
+    // タイムラインの患者側（日本語 ja-JP）再生ボタン押下で日本語テキスト + ja-JP が呼ばれ、医師側（yue-HK）と厳密に一致すること
+    const userReplayBtns = screen.getAllByTestId(/^consult-replay-user-lang-/);
+    fireEvent.click(userReplayBtns[0]!);
+    await waitFor(() => {
+      expect(ttsPayloads[3]).toEqual({
+        text: '本日はどのような症状でしょうか？いつ頃から始まりましたか？',
+        languageCode: 'ja-JP',
+        voice: 'male',
+      });
+    });
+
+    const docReplayBtns = screen.getAllByTestId(/^consult-replay-doctor-lang-/);
+    fireEvent.click(docReplayBtns[0]!);
+    await waitFor(() => {
+      expect(ttsPayloads[4]).toEqual({
+        text: '請問今日邊度唔舒服？幾時開始有症狀？',
+        languageCode: 'yue-HK',
+        voice: 'male',
+      });
+    });
+
+    view.unmount();
+  });
+
+  it('Step 4 模擬通話の TTS 順次再生キュー：患者側発話の再生中にAI受付応答が到着しても割り込まず、完了後に順次再生する', async () => {
+    const audioInstances: Array<{
+      pause: ReturnType<typeof vi.fn>;
+      play: ReturnType<typeof vi.fn>;
+      currentTime: number;
+      duration: number;
+      ontimeupdate: (() => void) | null;
+      onended: (() => void) | null;
+      onplaying: (() => void) | null;
+      onerror: (() => void) | null;
+    }> = [];
+    class FakeAudio {
+      currentTime = 0;
+      duration = 4;
+      pause = vi.fn();
+      play = vi.fn(async () => {});
+      ontimeupdate: (() => void) | null = null;
+      onended: (() => void) | null = null;
+      onplaying: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      constructor() {
+        audioInstances.push(this);
+      }
+    }
+    vi.stubGlobal('Audio', FakeAudio);
+
+    const ttsTexts: string[] = [];
+    let receptionTurnCalls = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (url.includes('/api/tts') || url.includes('/api/care/tts')) {
+          const body = JSON.parse(String(init?.body ?? '{}')) as { text: string };
+          ttsTexts.push(body.text);
+          return new Response(
+            JSON.stringify({
+              available: true,
+              audio: btoa('mp3-data'),
+              mimeType: 'audio/mpeg',
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (url.includes('/api/sandbox-reception')) {
+          receptionTurnCalls += 1;
+          return new Response(
+            JSON.stringify({
+              receptionistJa:
+                receptionTurnCalls === 1
+                  ? 'お電話ありがとうございます。ご症状をお聞かせください。'
+                  : '承知いたしました。本日のご来院をお待ちしております。',
+              receptionistEn: '',
+              suggestions: [
+                {
+                  text: '昨日から発熱と喉の痛みがあります。',
+                  displayText: '昨日から発熱と喉の痛みがあります。',
+                  tag: '症状',
+                },
+              ],
+              isReservationConfirmed: false,
+              ai: { source: 'fallback', reason: 'not_configured' },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response('{}', { status: 200 });
+      }),
+    );
+
+    const callView = render(
+      <SandboxCallView
+        intent="初診の予約をお願いしたいです。"
+        voice="female"
+        clinic={SANDBOX_CLINIC}
+        onExit={() => {}}
+      />,
+    );
+
+    // 患者の初回あいさつ音声が再生完了するまでクリニック側吹き出しを先回り表示せず「相手が聞いています…」を表示する
+    await waitFor(() => {
+      expect(audioInstances).toHaveLength(1);
+      expect(screen.getByTestId('sandbox-listening-status')).toBeTruthy();
+    });
+    expect(ttsTexts[0]).toContain('初診の予約をお願いしたいです。');
+    expect(
+      screen.queryByText('お電話ありがとうございます。ご症状をお聞かせください。'),
+    ).toBeNull();
+
+    // 患者側の初回あいさつ読み上げ完了直後にクリニック側吹き出しのストリーミングが始まり、クリニック側音声が再生される
+    audioInstances[0]!.onended?.();
+    await waitFor(() => {
+      expect(ttsTexts).toHaveLength(2);
+      expect(document.querySelector('[data-streaming="true"]')).not.toBeNull();
+    });
+    expect(ttsTexts[1]).toBe('お電話ありがとうございます。ご症状をお聞かせください。');
+    // クリニック側音声の再生中は AI 3択候補および患者向け進捗バーが表示されないこと
+    expect(screen.queryByTestId('sandbox-toggle-suggestions-button')).toBeNull();
+    expect(screen.queryByTestId('sandbox-speaking-status')).toBeNull();
+
+    // クリニック側の音声読み上げ完了直後に全文確定＆ AI 3択候補が表示されること
+    audioInstances[0]!.onended?.();
+    await waitFor(() => {
+      expect(
+        screen.getByText('お電話ありがとうございます。ご症状をお聞かせください。'),
+      ).toBeTruthy();
+      expect(screen.getByTestId('sandbox-toggle-suggestions-button')).toBeTruthy();
+    });
+
+    // 患者が3択から送信 → 患者発話 TTS の再生中（onended 未発火）に次のクリニック吹き出しが先回り表示されないこと
+    fireEvent.click(screen.getByTestId('sandbox-toggle-suggestions-button'));
+    fireEvent.click(
+      screen.getByRole('button', { name: /昨日から発熱と喉の痛みがあります/ }),
+    );
+
+    await waitFor(() => {
+      expect(ttsTexts).toHaveLength(3);
+      expect(screen.getByTestId('sandbox-listening-status')).toBeTruthy();
+    });
+    expect(ttsTexts[2]).toBe('昨日から発熱と喉の痛みがあります。');
+    expect(audioInstances[0]!.pause).not.toHaveBeenCalled();
+    expect(
+      screen.queryByText('承知いたしました。本日のご来院をお待ちしております。'),
+    ).toBeNull();
+
+    // 患者側の読み上げ完了（onended）直後にクリニック側の応答再生＆ストリーミングが始まり、完了後に全文が確定表示されること
+    audioInstances[0]!.onended?.();
+    await waitFor(() => {
+      expect(ttsTexts).toHaveLength(4);
+      expect(ttsTexts[3]).toBe('承知いたしました。本日のご来院をお待ちしております。');
+    });
+    audioInstances[0]!.onended?.();
+    await waitFor(() => {
+      expect(screen.getByText('承知いたしました。本日のご来院をお待ちしております。')).toBeTruthy();
+    });
+
+    callView.unmount();
   });
 });
 

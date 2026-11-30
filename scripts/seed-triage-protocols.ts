@@ -30,7 +30,7 @@ async function main() {
     );
     for (const protocol of OFFICIAL_TRIAGE_PROTOCOLS) {
       console.log(
-        `  - ${protocol.symptom_code} | ${protocol.urgency_level} | redFlag=${protocol.is_red_flag} | ${protocol.protocol_id}`,
+        `  - ${protocol.symptom_code} | ${protocol.urgency_level} | redFlag=${protocol.is_red_flag} | ${protocol.phone_category} | ${protocol.guide_symptom_ref} / ${protocol.phone_symptom_ref}`,
       );
     }
     return;

@@ -7,8 +7,16 @@
 ![Next.js](https://img.shields.io/badge/Next.js-16.4.5-black?logo=next.js)
 ![React](https://img.shields.io/badge/React-19.3-149eca?logo=react)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5.x-3178c6?logo=typescript)
-![Tests](https://img.shields.io/badge/Tests-27%20files%20%7C%20745%20passing-0d9488)
+![Tests](https://img.shields.io/badge/Tests-31%20files%20%7C%20769%20passing-0d9488)
 ![License](https://img.shields.io/badge/License-MIT-slate)
+
+---
+
+## 🌐 Live Demo (Google Cloud Run)
+
+- **Live Demo URL**: **https://echobridge-care-460360272151.asia-northeast1.run.app**
+- **Live Cloud AI & Real Clinic Search**: In the production Cloud Run environment, **Vertex AI (Gemini)** powers 6-language (`ja-JP`, `en-US`, `cmn-Hans-CN`, `yue-Hant-HK`, `ko-KR`, `fr-FR`) multimodal symptom triage, clinical phrasing polish, AI reception dialogue, and 180° face-to-face consultation summaries, while **Google Maps Places API (New)** (`places:searchText` with GPS `locationBias` and station/area search) retrieves real nearby clinics.
+- **Safe Simulated Booking Calls (Zero Accidental Outbound Calls)**: To strictly prevent accidental phone calls to real medical facilities during evaluation, **all booking calls—including those initiated from real clinic search results—run safely inside the in-browser AI Reception Sandbox** with zero external PSTN dialing, while still carrying the selected clinic's real name and address through Google Maps directions, Google Calendar registration, and Step 4–5 visit handoff.
 
 ---
 

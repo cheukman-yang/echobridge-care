@@ -1,7 +1,22 @@
 import { resolveClinicMapQuery } from './appointment';
 import { SANDBOX_CLINIC } from './careTypes';
 import type { ClinicCandidate, DepartmentChoice } from './careTypes';
-import { DEPARTMENT_LABELS_5, getPhase1Copy } from './i18n';
+import {
+  detectClinicLanguageFromLocation,
+  normalizeJapaneseDomesticAddress,
+  normalizeJapaneseDomesticClinicName,
+  normalizeRomanizedAddressMacrons,
+} from './clinicRegion';
+import { DEPARTMENT_LABELS_5, getPhase1Copy, inferDepartmentChoiceFromSymptoms } from './i18n';
+import {
+  doesClinicMatchParsedSlot,
+  localizePreferredSlot,
+  parsePreferredSlots,
+  resolveTargetWeekdayForSlot,
+  type ParsedPreferredSlot,
+} from './preferredSlotParser';
+
+export { localizePreferredSlot };
 import { normalizeToSupportedLocale } from './userLanguage';
 import type { SupportedLocale } from './userLanguage';
 
@@ -9,6 +24,9 @@ export const PLACES_TIMEOUT_MS = 3_500;
 
 export const WEEKDAY_CODES = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'] as const;
 export type WeekdayCode = (typeof WEEKDAY_CODES)[number];
+
+export const WEEKDAY_TIME_BANDS = ['am', 'pm', 'all_day'] as const;
+export type WeekdayTimeBand = (typeof WEEKDAY_TIME_BANDS)[number];
 
 export const TIME_FILTER_MODES = ['earliest', 'today', 'weekday'] as const;
 export type TimeFilterMode = (typeof TIME_FILTER_MODES)[number];
@@ -22,6 +40,8 @@ export interface SmartPlacesRequest {
   userLocale?: string;
   timeFilter?: TimeFilterMode;
   weekday?: WeekdayCode;
+  timeBand?: WeekdayTimeBand;
+  preferredSlots?: string[];
 }
 
 export interface SmartPlacesResponse {
@@ -55,12 +75,341 @@ const WEEKDAY_INDEX_MAP: Record<WeekdayCode, number> = {
   sun: 6,
 };
 
+const WEEKDAY_TIME_BAND_LABELS: Record<SupportedLocale, Record<WeekdayTimeBand, string>> = {
+  'ja-JP': { am: '午前 9:30〜12:00', pm: '午後 14:00〜17:00', all_day: '終日可' },
+  'en-US': { am: 'AM 9:30–12:00', pm: 'PM 14:00–17:00', all_day: 'All day' },
+  'cmn-Hans-CN': { am: '上午 9:30〜12:00', pm: '下午 14:00〜17:00', all_day: '全天可' },
+  'yue-Hant-HK': { am: '朝早 9:30〜12:00', pm: '下晝 14:00〜17:00', all_day: '全日可' },
+  'ko-KR': { am: '오전 9:30~12:00', pm: '오후 14:00~17:00', all_day: '종일 가능' },
+  'fr-FR': { am: 'Matin 9h30–12h00', pm: 'Après-midi 14h00–17h00', all_day: 'Toute la journée' },
+};
+
+export function getWeekdayTimeBandLabels(
+  locale: SupportedLocale,
+): Record<WeekdayTimeBand, string> {
+  return WEEKDAY_TIME_BAND_LABELS[locale] ?? WEEKDAY_TIME_BAND_LABELS['ja-JP'];
+}
+
+export function buildWeekdayTimeBandLabel(
+  locale: SupportedLocale,
+  weekday: WeekdayCode,
+  timeBand: WeekdayTimeBand,
+): string {
+  const copy = getPhase1Copy(locale);
+  const dayIdx = WEEKDAY_INDEX_MAP[weekday] ?? 0;
+  const dayLabel = copy.weekdays[dayIdx] ?? copy.weekdays[0];
+
+  switch (locale) {
+    case 'ja-JP':
+      if (timeBand === 'am') return `${dayLabel}曜 午前(9:30〜12:00)`;
+      if (timeBand === 'pm') return `${dayLabel}曜 午後(14:00〜17:00)`;
+      return `${dayLabel}曜 終日可`;
+    case 'en-US':
+      if (timeBand === 'am') return `${dayLabel} Morning (9:30–12:00)`;
+      if (timeBand === 'pm') return `${dayLabel} Afternoon (14:00–17:00)`;
+      return `${dayLabel} All day`;
+    case 'cmn-Hans-CN':
+      if (timeBand === 'am') return `${dayLabel} 上午(9:30〜12:00)`;
+      if (timeBand === 'pm') return `${dayLabel} 下午(14:00〜17:00)`;
+      return `${dayLabel} 全天可`;
+    case 'yue-Hant-HK':
+      if (timeBand === 'am') return `${dayLabel} 朝早(9:30〜12:00)`;
+      if (timeBand === 'pm') return `${dayLabel} 下晝(14:00〜17:00)`;
+      return `${dayLabel} 全日可`;
+    case 'ko-KR':
+      if (timeBand === 'am') return `${dayLabel}요일 오전(9:30~12:00)`;
+      if (timeBand === 'pm') return `${dayLabel}요일 오후(14:00~17:00)`;
+      return `${dayLabel}요일 종일 가능`;
+    case 'fr-FR':
+      if (timeBand === 'am') return `${dayLabel} Matin (9h30–12h00)`;
+      if (timeBand === 'pm') return `${dayLabel} Après-midi (14h00–17h00)`;
+      return `${dayLabel} Toute la journée`;
+  }
+}
+
+export function translateWeekdaySlotToJapanese(
+  slot: string,
+  locale: SupportedLocale,
+): string | null {
+  const trimmed = slot.trim();
+  if (!trimmed) return null;
+
+  const weekdayMatchers: readonly { code: WeekdayCode; pattern: RegExp }[] = [
+    { code: 'mon', pattern: /月曜|^mon\b|\bmon\b|周一|星期一|월요일|월요|\blun/i },
+    { code: 'tue', pattern: /火曜|^tue\b|\btue\b|周二|星期二|화요일|화요|\bmar/i },
+    { code: 'wed', pattern: /水曜|^wed\b|\bwed\b|周三|星期三|수요일|수요|\bmer/i },
+    { code: 'thu', pattern: /木曜|^thu\b|\bthu\b|周四|星期四|목요일|목요|\bjeu/i },
+    { code: 'fri', pattern: /金曜|^fri\b|\bfri\b|周五|星期五|금요일|금요|\bven/i },
+    { code: 'sat', pattern: /土曜|^sat\b|\bsat\b|周六|星期六|토요일|토요|\bsam/i },
+    { code: 'sun', pattern: /日曜|^sun\b|\bsun\b|周日|星期日|일요일|일요|\bdim/i },
+  ];
+
+  let matchedDay: WeekdayCode | null = null;
+  for (const matcher of weekdayMatchers) {
+    if (matcher.pattern.test(trimmed)) {
+      matchedDay = matcher.code;
+      break;
+    }
+  }
+  if (!matchedDay) {
+    if (locale === 'ja-JP') return null;
+    return null;
+  }
+
+  let band: WeekdayTimeBand = 'all_day';
+  if (/午前|morning|\bam\b|上午|朝早|오전|matin|9:30|9h30/i.test(trimmed)) {
+    band = 'am';
+  } else if (/午後|afternoon|\bpm\b|下午|下晝|오후|après-midi|14:00|14h00/i.test(trimmed)) {
+    band = 'pm';
+  }
+
+  return buildWeekdayTimeBandLabel('ja-JP', matchedDay, band);
+}
+
+export function buildTodayTimeBandLabel(
+  locale: SupportedLocale,
+  timeBand: WeekdayTimeBand,
+): string {
+  switch (locale) {
+    case 'ja-JP':
+      if (timeBand === 'am') return '今日 午前(9:30〜12:00)';
+      if (timeBand === 'pm') return '今日 午後(14:00〜17:00)';
+      return '今日 終日可';
+    case 'en-US':
+      if (timeBand === 'am') return 'Today Morning (9:30–12:00)';
+      if (timeBand === 'pm') return 'Today Afternoon (14:00–17:00)';
+      return 'Today All day';
+    case 'cmn-Hans-CN':
+      if (timeBand === 'am') return '今天 上午(9:30〜12:00)';
+      if (timeBand === 'pm') return '今天 下午(14:00〜17:00)';
+      return '今天 全天可';
+    case 'yue-Hant-HK':
+      if (timeBand === 'am') return '今日 朝早(9:30〜12:00)';
+      if (timeBand === 'pm') return '今日 下晝(14:00〜17:00)';
+      return '今日 全日可';
+    case 'ko-KR':
+      if (timeBand === 'am') return '오늘 오전(9:30~12:00)';
+      if (timeBand === 'pm') return '오늘 오후(14:00~17:00)';
+      return '오늘 종일 가능';
+    case 'fr-FR':
+      if (timeBand === 'am') return 'Aujourd’hui Matin (9h30–12h00)';
+      if (timeBand === 'pm') return 'Aujourd’hui Après-midi (14h00–17h00)';
+      return 'Aujourd’hui Toute la journée';
+  }
+}
+
+const ROLLING_WEEKDAY_SHORT: Record<SupportedLocale, readonly string[]> = {
+  'ja-JP': ['日', '月', '火', '水', '木', '金', '土'],
+  'en-US': ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'],
+  'cmn-Hans-CN': ['周日', '周一', '周二', '周三', '周四', '周五', '周六'],
+  'yue-Hant-HK': ['日', '一', '二', '三', '四', '五', '六'],
+  'ko-KR': ['일', '월', '화', '수', '목', '금', '토'],
+  'fr-FR': ['dim.', 'lun.', 'mar.', 'mer.', 'jeu.', 'ven.', 'sam.'],
+};
+
+const TODAY_TOMORROW_DAY_LABELS: Record<SupportedLocale, readonly string[]> = {
+  'ja-JP': ['日曜', '月曜', '火曜', '水曜', '木曜', '金曜', '土曜'],
+  'en-US': ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'],
+  'cmn-Hans-CN': ['周日', '周一', '周二', '周三', '周四', '周五', '周六'],
+  'yue-Hant-HK': ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'],
+  'ko-KR': ['일요일', '월요일', '화요일', '수요일', '목요일', '금요일', '토요일'],
+  'fr-FR': ['dim.', 'lun.', 'mar.', 'mer.', 'jeu.', 'ven.', 'sam.'],
+};
+
+const CLOSED_LABEL_BY_LOCALE: Record<SupportedLocale, string> = {
+  'ja-JP': '休診',
+  'en-US': 'Closed',
+  'cmn-Hans-CN': '休诊',
+  'yue-Hant-HK': '休息',
+  'ko-KR': '휴진',
+  'fr-FR': 'Fermé',
+};
+
+const WEEKDAY_LINE_MATCHERS: ReadonlyArray<{ code: WeekdayCode; pattern: RegExp }> = [
+  { code: 'mon', pattern: /^(?:月曜日?|Monday|星期一|周一|월요일|lundi)\s*[:：]/i },
+  { code: 'tue', pattern: /^(?:火曜日?|Tuesday|星期二|周二|화요일|mardi)\s*[:：]/i },
+  { code: 'wed', pattern: /^(?:水曜日?|Wednesday|星期三|周三|수요일|mercredi)\s*[:：]/i },
+  { code: 'thu', pattern: /^(?:木曜日?|Thursday|星期四|周四|목요일|jeudi)\s*[:：]/i },
+  { code: 'fri', pattern: /^(?:金曜日?|Friday|星期五|周五|금요일|vendredi)\s*[:：]/i },
+  { code: 'sat', pattern: /^(?:土曜日?|Saturday|星期六|周六|토요일|samedi)\s*[:：]/i },
+  { code: 'sun', pattern: /^(?:日曜日?|Sunday|星期日|周日|일요일|dimanche)\s*[:：]/i },
+];
+
+const JS_DAY_TO_WEEKDAY_CODE: readonly WeekdayCode[] = [
+  'sun',
+  'mon',
+  'tue',
+  'wed',
+  'thu',
+  'fri',
+  'sat',
+];
+
+function normalizeHoursRangeText(raw: string, locale: SupportedLocale): string {
+  const cleaned = raw
+    .trim()
+    .replace(/(\d{1,2})時(\d{2})分/gu, '$1:$2')
+    .replace(/(\d{1,2})時/gu, '$1:00')
+    .replace(/[～〜~]/g, locale === 'ja-JP' || locale === 'cmn-Hans-CN' || locale === 'yue-Hant-HK' ? '〜' : '–');
+  if (/^(?:定休日|休診|Closed|休息|休诊|휴무|휴진|Fermé)/i.test(cleaned)) {
+    return CLOSED_LABEL_BY_LOCALE[locale];
+  }
+  return cleaned;
+}
+
+function extractHoursValueForWeekday(
+  weekdayDescriptions: readonly string[] | undefined,
+  supportedWeekdays: readonly WeekdayCode[] | undefined,
+  defaultOpenRange: string,
+  dayCode: WeekdayCode,
+  locale: SupportedLocale,
+): string {
+  if (weekdayDescriptions && weekdayDescriptions.length > 0) {
+    const matcher = WEEKDAY_LINE_MATCHERS.find((m) => m.code === dayCode);
+    const matchedLine =
+      (matcher ? weekdayDescriptions.find((line) => matcher.pattern.test(line.trim())) : undefined) ??
+      (weekdayDescriptions.length === 7
+        ? weekdayDescriptions[WEEKDAY_INDEX_MAP[dayCode] ?? 0]
+        : undefined);
+    if (matchedLine) {
+      const stripped = matchedLine.trim().replace(/^[^:：]+[:：]\s*/, '');
+      if (stripped) {
+        return normalizeHoursRangeText(stripped, locale);
+      }
+    }
+  }
+
+  if (supportedWeekdays && supportedWeekdays.length > 0) {
+    return supportedWeekdays.includes(dayCode)
+      ? normalizeHoursRangeText(defaultOpenRange, locale)
+      : CLOSED_LABEL_BY_LOCALE[locale];
+  }
+
+  return normalizeHoursRangeText(defaultOpenRange, locale);
+}
+
+/**
+ * 固定の月曜・火曜表示ではなく、「現在の曜日（本日）＋翌日（明日）」の診療時間を抽出・整形して返す。
+ * 例（日曜実行時）: `本日(日曜): 休診 / 明日(月曜): 8:30〜19:00`
+ */
+export function formatTodayAndTomorrowHours(params: {
+  weekdayDescriptions?: readonly string[];
+  supportedWeekdays?: readonly WeekdayCode[];
+  defaultOpenRange?: string;
+  locale: SupportedLocale;
+  baseDate?: Date;
+}): string {
+  const {
+    weekdayDescriptions,
+    supportedWeekdays,
+    defaultOpenRange = '9:00〜13:00 / 14:30〜18:30',
+    locale,
+    baseDate = new Date(),
+  } = params;
+
+  const todayParts = getTokyoCalendarParts(0, baseDate);
+  const tomorrowParts = getTokyoCalendarParts(1, baseDate);
+  const todayCode = JS_DAY_TO_WEEKDAY_CODE[todayParts.dayOfWeekIndex] ?? 'mon';
+  const tomorrowCode = JS_DAY_TO_WEEKDAY_CODE[tomorrowParts.dayOfWeekIndex] ?? 'tue';
+  const labels = TODAY_TOMORROW_DAY_LABELS[locale] ?? TODAY_TOMORROW_DAY_LABELS['ja-JP'];
+  const todayLabel = labels[todayParts.dayOfWeekIndex] ?? labels[0]!;
+  const tomorrowLabel = labels[tomorrowParts.dayOfWeekIndex] ?? labels[1]!;
+
+  const todayVal = extractHoursValueForWeekday(
+    weekdayDescriptions,
+    supportedWeekdays,
+    defaultOpenRange,
+    todayCode,
+    locale,
+  );
+  const tomorrowVal = extractHoursValueForWeekday(
+    weekdayDescriptions,
+    supportedWeekdays,
+    defaultOpenRange,
+    tomorrowCode,
+    locale,
+  );
+
+  switch (locale) {
+    case 'ja-JP':
+      return `本日(${todayLabel}): ${todayVal} / 明日(${tomorrowLabel}): ${tomorrowVal}`;
+    case 'en-US':
+      return `Today (${todayLabel}): ${todayVal} / Tomorrow (${tomorrowLabel}): ${tomorrowVal}`;
+    case 'cmn-Hans-CN':
+      return `今天(${todayLabel}): ${todayVal} / 明天(${tomorrowLabel}): ${tomorrowVal}`;
+    case 'yue-Hant-HK':
+      return `今日(${todayLabel}): ${todayVal} / 聽日(${tomorrowLabel}): ${tomorrowVal}`;
+    case 'ko-KR':
+      return `오늘(${todayLabel}): ${todayVal} / 내일(${tomorrowLabel}): ${tomorrowVal}`;
+    case 'fr-FR':
+      return `Aujourd’hui (${todayLabel}) : ${todayVal} / Demain (${tomorrowLabel}) : ${tomorrowVal}`;
+  }
+}
+
+function getTokyoCalendarParts(dayOffset: number, baseDate = new Date()) {
+  const jstMs = baseDate.getTime() + 9 * 60 * 60 * 1000 + dayOffset * 24 * 60 * 60 * 1000;
+  const d = new Date(jstMs);
+  return {
+    month: d.getUTCMonth() + 1,
+    day: d.getUTCDate(),
+    dayOfWeekIndex: d.getUTCDay(), // 0 = Sun .. 6 = Sat
+  };
+}
+
+/**
+ * 今日の日付を基準に `<` / `>` で日付ローリング切替するときの表示文字列（例: `11/29(日)` / `11/29 (Sun)`）を返す。
+ */
+export function buildRollingDateDisplay(
+  locale: SupportedLocale,
+  dayOffset: number,
+  baseDate = new Date(),
+): string {
+  const { month, day, dayOfWeekIndex } = getTokyoCalendarParts(dayOffset, baseDate);
+  const wLabel = (ROLLING_WEEKDAY_SHORT[locale] ?? ROLLING_WEEKDAY_SHORT['ja-JP'])[dayOfWeekIndex] ?? '日';
+  if (locale === 'en-US') {
+    return `${month}/${day} (${wLabel})`;
+  }
+  if (locale === 'fr-FR') {
+    return `${day}/${month} (${wLabel})`;
+  }
+  return `${month}/${day}(${wLabel})`;
+}
+
+/**
+ * Step 1 の「日付ローリング ＋ 午前/午後 ＋ 追加」で追加する標準フォーマットの日時候補文字列を生成する。
+ * 例（日本語）: `11/30(月) 午後(14:00〜17:00)`
+ */
+export function buildRollingDateSlotLabel(
+  locale: SupportedLocale,
+  dayOffset: number,
+  band: 'am' | 'pm',
+  baseDate = new Date(),
+): string {
+  const datePart = buildRollingDateDisplay(locale, dayOffset, baseDate);
+  switch (locale) {
+    case 'ja-JP':
+      return band === 'am' ? `${datePart} 午前(9:30〜12:00)` : `${datePart} 午後(14:00〜17:00)`;
+    case 'en-US':
+      return band === 'am' ? `${datePart} AM (9:30–12:00)` : `${datePart} PM (14:00–17:00)`;
+    case 'cmn-Hans-CN':
+      return band === 'am' ? `${datePart} 上午(9:30〜12:00)` : `${datePart} 下午(14:00〜17:00)`;
+    case 'yue-Hant-HK':
+      return band === 'am' ? `${datePart} 朝早(9:30〜12:00)` : `${datePart} 下晝(14:00〜17:00)`;
+    case 'ko-KR':
+      return band === 'am' ? `${datePart} 오전(9:30~12:00)` : `${datePart} 오후(14:00~17:00)`;
+    case 'fr-FR':
+      return band === 'am'
+        ? `${datePart} Matin (9h30–12h00)`
+        : `${datePart} Après-midi (14h00–17h00)`;
+  }
+}
+
 export function buildSlotLabelForTimeFilter(
   locale: SupportedLocale,
   timeFilter: TimeFilterMode,
   weekday: WeekdayCode = 'mon',
+  timeBand?: WeekdayTimeBand,
 ): string {
-  const copy = getPhase1Copy(locale);
   if (timeFilter === 'earliest') {
     const map: Record<SupportedLocale, string> = {
       'ja-JP': '最短（今から一番早い時間）',
@@ -73,6 +422,9 @@ export function buildSlotLabelForTimeFilter(
     return map[locale];
   }
   if (timeFilter === 'today') {
+    if (timeBand) {
+      return buildTodayTimeBandLabel(locale, timeBand);
+    }
     const map: Record<SupportedLocale, string> = {
       'ja-JP': '今日中（本日受診希望）',
       'en-US': 'Within Today (Same-day visit)',
@@ -84,17 +436,7 @@ export function buildSlotLabelForTimeFilter(
     return map[locale];
   }
 
-  const dayIdx = WEEKDAY_INDEX_MAP[weekday] ?? 0;
-  const dayLabel = copy.weekdays[dayIdx] ?? copy.weekdays[0];
-  const weekdayMap: Record<SupportedLocale, string> = {
-    'ja-JP': `${dayLabel}曜日 希望`,
-    'en-US': `Preferred day: ${dayLabel}`,
-    'cmn-Hans-CN': `指定星期${dayLabel}`,
-    'yue-Hant-HK': `指定星期${dayLabel}`,
-    'ko-KR': `${dayLabel}요일 희망`,
-    'fr-FR': `Jour souhaité : ${dayLabel}`,
-  };
-  return weekdayMap[locale];
+  return buildWeekdayTimeBandLabel(locale, weekday, timeBand ?? 'all_day');
 }
 
 function inferDepartmentChoice(
@@ -102,28 +444,236 @@ function inferDepartmentChoice(
   explicit?: DepartmentChoice,
 ): Exclude<DepartmentChoice, 'ai_auto'> {
   if (explicit && explicit !== 'ai_auto') return explicit;
-  const text = departmentText.toLowerCase();
-  if (/皮膚|皮疹|発疹|dermat|peau|皮肤|皮膚科|피부/.test(text)) return 'dermatology';
-  if (/耳鼻|咽頭|喉|のど|ent|otolaryng|orl|gorge|耳鼻喉|이비인후/.test(text)) return 'ent';
-  if (/小児|こども|子供|pediatr|pédiatr|儿科|兒科|소아/.test(text)) return 'pediatrics';
-  return 'internal';
+  return inferDepartmentChoiceFromSymptoms(departmentText) ?? 'internal';
+}
+
+function toAsciiDigits(text: string): string {
+  return text.replace(/[０-９]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0));
+}
+
+/**
+ * Google Places API の住所に含まれる日本語の階数表記（例: `4階`, `3階 4階・5階`, `B1階`）を
+ * 非日本語 UI ロケール（en-US / ko-KR / fr-FR: `4F`・`3F-5F`, zh-CN: `4层`・`3-5层`, yue-Hant-HK: `4樓`・`3-5樓`）へ整形する。
+ */
+export function formatAddressFloorForLocale(address: string, locale: SupportedLocale): string {
+  const macronNormalized = normalizeRomanizedAddressMacrons(address);
+  if (!macronNormalized || locale === 'ja-JP' || !macronNormalized.includes('階')) {
+    return macronNormalized;
+  }
+
+  const formatSingle = (n: string): string => {
+    if (locale === 'cmn-Hans-CN') return `${n}层`;
+    if (locale === 'yue-Hant-HK') return `${n}樓`;
+    return `${n}F`;
+  };
+
+  const formatBasement = (n: string): string => {
+    if (locale === 'cmn-Hans-CN') return `B${n}层`;
+    if (locale === 'yue-Hant-HK') return `B${n}樓`;
+    return `B${n}F`;
+  };
+
+  const formatRange = (start: string, end: string): string => {
+    if (locale === 'cmn-Hans-CN') return `${start}-${end}层`;
+    if (locale === 'yue-Hant-HK') return `${start}-${end}樓`;
+    return `${start}F-${end}F`;
+  };
+
+  const formatFloorList = (nums: number[]): string => {
+    if (nums.length === 0) return '';
+    const runs: Array<{ start: number; end: number }> = [];
+    for (const num of nums) {
+      const last = runs[runs.length - 1];
+      if (!last) {
+        runs.push({ start: num, end: num });
+      } else if (num === last.end) {
+        continue;
+      } else if (num === last.end + 1) {
+        last.end = num;
+      } else {
+        runs.push({ start: num, end: num });
+      }
+    }
+    const separator = locale === 'cmn-Hans-CN' || locale === 'yue-Hant-HK' ? '、' : ', ';
+    return runs
+      .map((run) =>
+        run.start === run.end
+          ? formatSingle(String(run.start))
+          : formatRange(String(run.start), String(run.end)),
+      )
+      .join(separator);
+  };
+
+  let out = macronNormalized;
+
+  // 1) 地下階（例: 地下1階, B2階, Ｂ１階）
+  out = out.replace(/(?:地下\s*|[BＢ]\s*)([0-9０-９]+)\s*階/gu, (_, d: string) =>
+    formatBasement(toAsciiDigits(d)),
+  );
+
+  // 2) 明示的な階数レンジ（例: 3階〜5階, 3〜5階, 3-5階）
+  out = out.replace(
+    /([0-9０-９]+)\s*階\s*[〜～~\-−ー]\s*([0-9０-９]+)\s*階/gu,
+    (_, a: string, b: string) => formatRange(toAsciiDigits(a), toAsciiDigits(b)),
+  );
+  out = out.replace(/([0-9０-９]+)\s*[〜～~]\s*([0-9０-９]+)\s*階/gu, (_, a: string, b: string) =>
+    formatRange(toAsciiDigits(a), toAsciiDigits(b)),
+  );
+  out = out.replace(
+    /(^|[^0-9０-９\-−ー])([0-9０-９]+)\s*[-−ー]\s*([0-9０-９]+)\s*階/gu,
+    (_, prefix: string, a: string, b: string) =>
+      `${prefix}${formatRange(toAsciiDigits(a), toAsciiDigits(b))}`,
+  );
+
+  // 3) 複数階リスト（例: 3階 4階・5階, 3階, 4階, 2階・5階）
+  out = out.replace(/((?:[0-9０-９]+\s*階\s*[・･、,/／\s]*)+[0-9０-９]+\s*階)/gu, (match: string) => {
+    const nums = Array.from(match.matchAll(/([0-9０-９]+)\s*階/gu), (m) =>
+      Number(toAsciiDigits(m[1])),
+    );
+    return formatFloorList(nums);
+  });
+
+  // 4) 末尾のみ「階」の並列リスト（例: 3・4・5階, 3、4階）※番地 1-2-3 等と誤結合しないよう保護
+  out = out.replace(
+    /(^|[^0-9０-９\-−ー])((?:[0-9０-９]+\s*[・･、]\s*)+[0-9０-９]+\s*階)/gu,
+    (_, prefix: string, listStr: string) => {
+      const nums = Array.from(listStr.matchAll(/[0-9０-９]+/gu), (m) =>
+        Number(toAsciiDigits(m[0])),
+      );
+      return `${prefix}${formatFloorList(nums)}`;
+    },
+  );
+
+  // 5) 単独階（例: 4階, ４階）
+  out = out.replace(/([0-9０-９]+)\s*階/gu, (_, d: string) => formatSingle(toAsciiDigits(d)));
+
+  // 6) en-US / ko-KR / fr-FR では建物名・文字直後に F 表記が密着しないよう半角スペースを補う（B1F は維持）
+  if (locale === 'en-US' || locale === 'ko-KR' || locale === 'fr-FR') {
+    out = out.replace(
+      /([A-Za-z\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af])(B?\d+F(?:-\d+F)?)\b/g,
+      (full, prev: string, token: string, offset: number) => {
+        if (prev === 'B' && !token.startsWith('B') && (offset === 0 || /[\s,(（]/.test(out[offset - 1] ?? ''))) {
+          return full;
+        }
+        return `${prev} ${token}`;
+      },
+    );
+  }
+
+  return out.replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * 希望エリア文字列に含まれる前後置の「周辺・Around・Near・Autour de・주변」等の修飾語を取り除き、
+ * 純粋な駅名・地名（例: `Shibuya Station`, `新宿駅`）だけを抽出する。
+ */
+export function stripAreaProximityWrapper(rawArea: string): string {
+  const original = rawArea.trim();
+  if (!original) return '';
+
+  let working = original;
+  for (let i = 0; i < 4; i++) {
+    const prev = working;
+    working = working
+      .replace(/^(?:around|near|nearby|close\s+to|in\s+the\s+vicinity\s+of|vicinity\s+of)\s+/i, '')
+      .replace(
+        /^(?:à\s+proximité\s+d(?:e\s+|['’])|autour\s+d(?:e\s+|['’])|près\s+d(?:e\s+|['’])|aux\s+environs\s+d(?:e\s+|['’])|environs\s+d(?:e\s+|['’])|proche\s+d(?:e\s+|['’]))/i,
+        '',
+      )
+      .replace(/^(?:距|距離|距离)\s*/u, '')
+      .replace(/(?:の)?(?:周辺|付近|近辺|エリア)+$/u, '')
+      .replace(/(?:的)?(?:周边|附近|一带|区域)+$/u, '')
+      .replace(/(?:嘅)?(?:附近|周邊|一帶|區域)+$/u, '')
+      .replace(/\s*(?:주변|근처|부근|인근|일대)+$/u, '')
+      .replace(/\s+(?:area|vicinity|neighborhood|surroundings)$/i, '')
+      .replace(/(\S+?)\s*(?:の)?(?:周辺|付近|周边|附近|周邊|주변)(?=\s*[（(])/gu, '$1')
+      .trim();
+    if (working === prev) break;
+  }
+
+  return working || original;
+}
+
+function formatFrDePhrase(cleanArea: string): string {
+  if (/^position\s+actuelle\b/i.test(cleanArea)) {
+    return `de votre ${cleanArea.charAt(0).toLowerCase()}${cleanArea.slice(1)}`;
+  }
+  if (/^(?:la|le|les)\s+/i.test(cleanArea) || /^l['’]/i.test(cleanArea)) {
+    return `de ${cleanArea}`;
+  }
+  if (/^gare\b/i.test(cleanArea)) {
+    return `de la ${cleanArea}`;
+  }
+  if (/^[aeiouyhàâéèêëîïôùûüœæ]/i.test(cleanArea)) {
+    return `d’${cleanArea}`;
+  }
+  return `de ${cleanArea}`;
+}
+
+/**
+ * 全6言語の周辺・距離表現における前置詞・修飾語の重複（例: `Near Around ...`, `around Around ...`, `周辺 周辺`）を除去する。
+ */
+export function dedupeProximityText(text: string): string {
+  return text
+    .replace(/\b(Near)\s+(?:Near|Around|Nearby)\b/gi, '$1')
+    .replace(/\b(Around)\s+(?:Around|Near|Nearby)\b/gi, '$1')
+    .replace(
+      /\b(À proximité)\s+(?:de\s+|d['’])(?:autour|près|à proximité)\s+(?:de\s+|d['’])?/gi,
+      '$1 de ',
+    )
+    .replace(
+      /\b(autour)\s+(?:de\s+|d['’])(?:autour|près|à proximité)\s+(?:de\s+|d['’])?/gi,
+      '$1 de ',
+    )
+    .replace(/(周辺)\s*周辺/gu, '$1')
+    .replace(/(周边)\s*周边/gu, '$1')
+    .replace(/(附近)\s*附近/gu, '$1')
+    .replace(/(주변)\s*주변/gu, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 function buildMockClinics(params: {
   deptChoice: Exclude<DepartmentChoice, 'ai_auto'>;
   area: string;
   locale: SupportedLocale;
+  baseDate?: Date;
 }): ClinicCandidate[] {
-  const { deptChoice, area, locale } = params;
+  const { deptChoice, area, locale, baseDate = new Date() } = params;
   const rawArea = area.trim() || '東京駅周辺';
+  const areaRegion = detectClinicLanguageFromLocation({ area: rawArea });
   const cleanStation =
-    rawArea
-      .replace(/(?:周辺|附近|周边|주변|Around\s+|Near\s+|Près de\s+|Gare de\s+|Gare d’)/gi, '')
+    stripAreaProximityWrapper(rawArea)
+      .replace(/^(?:la\s+|le\s+|l['’]|gare\s+d(?:e\s+|['’]))/gi, '')
       .trim() || '東京駅';
+  const cleanStationJa = areaRegion.isOverseas
+    ? cleanStation
+    : normalizeJapaneseDomesticClinicName(cleanStation) || '東京駅';
 
   const deptJa = DEPARTMENT_LABELS_5[deptChoice]['ja-JP'];
   const deptLocale = DEPARTMENT_LABELS_5[deptChoice][locale === 'ja-JP' ? 'en-US' : locale];
   const baseMapQuery = resolveClinicMapQuery({ address: cleanStation });
+
+  const c1HoursTodayTomorrow = formatTodayAndTomorrowHours({
+    supportedWeekdays: ['mon', 'tue', 'wed', 'thu', 'fri', 'sat'],
+    defaultOpenRange:
+      locale === 'fr-FR' ? '9h00–13h00 / 14h30–18h30' : '9:00〜13:00 / 14:30〜18:30',
+    locale,
+    baseDate,
+  });
+  const c2HoursTodayTomorrow = formatTodayAndTomorrowHours({
+    supportedWeekdays: ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'],
+    defaultOpenRange: locale === 'fr-FR' ? '10h00–19h00' : '10:00〜19:00',
+    locale,
+    baseDate,
+  });
+  const c3HoursTodayTomorrow = formatTodayAndTomorrowHours({
+    supportedWeekdays: ['mon', 'tue', 'thu', 'fri'],
+    defaultOpenRange:
+      locale === 'fr-FR' ? '9h00–12h30 / 15h00–17h30' : '9:00〜12:30 / 15:00〜17:30',
+    locale,
+    baseDate,
+  });
 
   const phoneNote = {
     'ja-JP': '（デモ参考番号）',
@@ -158,7 +708,7 @@ function buildMockClinics(params: {
     'cmn-Hans-CN': {
       nameUser: `${cleanStation}${deptLocale}・综合诊所（参考候选）`,
       deptsUser: [deptLocale, '综合内科', '初诊门诊'],
-      addrUser: `${cleanStation}前 医疗大厦 2F`,
+      addrUser: `${cleanStation}前 医疗大厦 2层`,
       slot: '今天 14:30 起可预约',
       hours: '周一至周六 9:00〜13:00 / 14:30〜18:30（周日及节假日休诊）',
       distUser: `距${cleanStation}步行3分钟`,
@@ -178,7 +728,7 @@ function buildMockClinics(params: {
     'ko-KR': {
       nameUser: `${cleanStation} ${deptLocale} · 종합클리닉 (참고 후보)`,
       deptsUser: [deptLocale, '종합내과', '당일 초진 외래'],
-      addrUser: `${cleanStation} 앞 메디컬빌딩 2층`,
+      addrUser: `${cleanStation} 앞 메디컬빌딩 2F`,
       slot: '오늘 14:30~ 안내 가능',
       hours: '월~토 9:00~13:00 / 14:30~18:30 (일 · 공휴일 휴진)',
       distUser: `${cleanStation} 도보 3분`,
@@ -221,7 +771,7 @@ function buildMockClinics(params: {
     'cmn-Hans-CN': {
       nameUser: `${cleanStation}国际${deptLocale}诊所（周末营业・参考候选）`,
       deptsUser: [deptLocale, '内科', '多语言门诊'],
-      addrUser: `${cleanStation}南口 中央大厦 4F`,
+      addrUser: `${cleanStation}南口 中央大厦 4层`,
       slot: '今天 16:00 起 · 周六周日营业',
       hours: '周一至周日 10:00〜19:00（全年无休・周末接诊）',
       distUser: `距${cleanStation}步行5分钟`,
@@ -241,7 +791,7 @@ function buildMockClinics(params: {
     'ko-KR': {
       nameUser: `${cleanStation} 인터내셔널 ${deptLocale} 클리닉 (주말 진료 · 참고 후보)`,
       deptsUser: [deptLocale, '내과', '다국어 외래'],
-      addrUser: `${cleanStation} 남쪽 출구 센트럴타워 4층`,
+      addrUser: `${cleanStation} 남쪽 출구 센트럴타워 4F`,
       slot: '오늘 16:00~ / 주말 진료 가능',
       hours: '월~일 10:00~19:00 (연중무휴 · 토/일 진료)',
       distUser: `${cleanStation} 도보 5분`,
@@ -326,20 +876,20 @@ function buildMockClinics(params: {
   return [
     {
       id: `mock-clinic-${deptChoice}-central`,
-      name: `${cleanStation}${deptJa}・総合クリニック（参考候補）`,
+      name: `${cleanStationJa}${deptJa}・総合クリニック（参考候補）`,
       nameEn: c1.nameUser,
       isSandbox: false,
       departments: [deptJa, '総合内科', '発熱・初診外来'],
       departmentsEn: c1.deptsUser,
-      address: `${cleanStation}前 メディカルビル 2階`,
+      address: areaRegion.isOverseas ? `${cleanStation} Medical Center 2F` : `${cleanStationJa}前 メディカルビル 2階`,
       addressEn: c1.addrUser,
       phone: `03-0000-2101${phoneNote}`,
       openNow: true,
       earliestSlotLabel: c1.slot,
       supportedWeekdays: ['mon', 'tue', 'wed', 'thu', 'fri', 'sat'],
       mapQuery: baseMapQuery,
-      hours: c1.hours,
-      distanceNote: `${cleanStation} 徒歩3分`,
+      hours: c1HoursTodayTomorrow,
+      distanceNote: `${cleanStationJa} 徒歩3分`,
       distanceNoteEn: c1.distUser,
       features: c1.features,
       matchReason: `${deptJa}の当日・最短枠に対応しており、初診受付が可能です。`,
@@ -347,20 +897,20 @@ function buildMockClinics(params: {
     },
     {
       id: `mock-clinic-${deptChoice}-weekend`,
-      name: `${cleanStation}インターナショナル${deptJa}クリニック（土日診療・参考候補）`,
+      name: `${cleanStationJa}インターナショナル${deptJa}クリニック（土日診療・参考候補）`,
       nameEn: c2.nameUser,
       isSandbox: false,
       departments: [deptJa, '内科', '多言語外来'],
       departmentsEn: c2.deptsUser,
-      address: `${cleanStation}南口 セントラルタワー 4階`,
+      address: areaRegion.isOverseas ? `${cleanStation} International Clinic 4F` : `${cleanStationJa}南口 セントラルタワー 4階`,
       addressEn: c2.addrUser,
       phone: `03-0000-8855${phoneNote}`,
       openNow: true,
       earliestSlotLabel: c2.slot,
       supportedWeekdays: ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'],
       mapQuery: baseMapQuery,
-      hours: c2.hours,
-      distanceNote: `${cleanStation} 徒歩5分`,
+      hours: c2HoursTodayTomorrow,
+      distanceNote: `${cleanStationJa} 徒歩5分`,
       distanceNoteEn: c2.distUser,
       features: c2.features,
       matchReason: `平日だけでなく土曜・日曜も${deptJa}の受診予約が可能です。`,
@@ -368,20 +918,20 @@ function buildMockClinics(params: {
     },
     {
       id: `mock-clinic-${deptChoice}-weekday-morning`,
-      name: `${cleanStation}東口${deptJa}医院（平日午前・参考候補）`,
+      name: `${cleanStationJa}東口${deptJa}医院（平日午前・参考候補）`,
       nameEn: c3.nameUser,
       isSandbox: false,
       departments: [deptJa],
       departmentsEn: c3.deptsUser,
-      address: `${cleanStation}東口 1-4-2`,
+      address: areaRegion.isOverseas ? `${cleanStation} East Clinic 1-4-2` : `${cleanStationJa}東口 1-4-2`,
       addressEn: c3.addrUser,
       phone: `03-0000-3390${phoneNote}`,
       openNow: false,
       earliestSlotLabel: c3.slot,
       supportedWeekdays: ['mon', 'tue', 'thu', 'fri'],
       mapQuery: baseMapQuery,
-      hours: c3.hours,
-      distanceNote: `${cleanStation} 徒歩6分`,
+      hours: c3HoursTodayTomorrow,
+      distanceNote: `${cleanStationJa} 徒歩6分`,
       distanceNoteEn: c3.distUser,
       features: c3.features,
       matchReason: `曜日指定（月・火・木・金）で落ち着いて${deptJa}を受診したい場合に適しています。`,
@@ -396,17 +946,17 @@ function parseSupportedWeekdaysFromDescriptions(descriptions?: string[]): Weekda
   }
   const detected = new Set<WeekdayCode>();
   const rules: ReadonlyArray<{ code: WeekdayCode; pattern: RegExp }> = [
-    { code: 'mon', pattern: /月曜|Monday/i },
-    { code: 'tue', pattern: /火曜|Tuesday/i },
-    { code: 'wed', pattern: /水曜|Wednesday/i },
-    { code: 'thu', pattern: /木曜|Thursday/i },
-    { code: 'fri', pattern: /金曜|Friday/i },
-    { code: 'sat', pattern: /土曜|Saturday/i },
-    { code: 'sun', pattern: /日曜|Sunday/i },
+    { code: 'mon', pattern: /月曜|Monday|星期一|周一|월요일|lundi/i },
+    { code: 'tue', pattern: /火曜|Tuesday|星期二|周二|화요일|mardi/i },
+    { code: 'wed', pattern: /水曜|Wednesday|星期三|周三|수요일|mercredi/i },
+    { code: 'thu', pattern: /木曜|Thursday|星期四|周四|목요일|jeudi/i },
+    { code: 'fri', pattern: /金曜|Friday|星期五|周五|금요일|vendredi/i },
+    { code: 'sat', pattern: /土曜|Saturday|星期六|周六|토요일|samedi/i },
+    { code: 'sun', pattern: /日曜|Sunday|星期日|周日|일요일|dimanche/i },
   ];
 
   for (const line of descriptions) {
-    const isClosed = /定休日|休診|Closed/i.test(line);
+    const isClosed = /定休日|休診|Closed|休息|休诊|휴무|휴진|Fermé/i.test(line);
     if (isClosed) continue;
     for (const rule of rules) {
       if (rule.pattern.test(line)) {
@@ -424,8 +974,19 @@ function filterAndRankClinics(
   candidates: readonly ClinicCandidate[],
   timeFilter: TimeFilterMode,
   weekday: WeekdayCode,
+  parsedSlots: readonly ParsedPreferredSlot[] = [],
 ): ClinicCandidate[] {
-  const filtered = candidates.filter((clinic) => {
+  const constrainedSlots = parsedSlots.filter(
+    (slot) =>
+      slot.relativeDay !== 'earliest' &&
+      (slot.weekday !== null ||
+        slot.relativeDay !== null ||
+        slot.startMinutes !== null ||
+        slot.timeBand === 'am' ||
+        slot.timeBand === 'pm'),
+  );
+
+  let filtered = candidates.filter((clinic) => {
     if (clinic.isSandbox) return true;
     if (timeFilter === 'today') {
       return clinic.openNow !== false;
@@ -437,16 +998,62 @@ function filterAndRankClinics(
     return true;
   });
 
-  if (timeFilter === 'earliest') {
-    return [...filtered].sort((a, b) => {
-      if (a.isSandbox !== b.isSandbox) return a.isSandbox ? -1 : 1;
+  if (constrainedSlots.length > 0) {
+    const matchingNonSandbox = filtered.filter(
+      (clinic) =>
+        !clinic.isSandbox &&
+        constrainedSlots.some((slot) => doesClinicMatchParsedSlot(clinic, slot)),
+    );
+    if (matchingNonSandbox.length > 0) {
+      filtered = filtered.filter(
+        (clinic) =>
+          clinic.isSandbox ||
+          constrainedSlots.some((slot) => doesClinicMatchParsedSlot(clinic, slot)),
+      );
+    }
+  }
+
+  const slotScore = (clinic: ClinicCandidate): number => {
+    if (clinic.isSandbox) return 1000;
+    if (constrainedSlots.length === 0) return 0;
+    const matchedIdx = constrainedSlots.findIndex((slot) => doesClinicMatchParsedSlot(clinic, slot));
+    return matchedIdx >= 0 ? constrainedSlots.length - matchedIdx : -1;
+  };
+
+  return [...filtered].sort((a, b) => {
+    if (a.isSandbox !== b.isSandbox) return a.isSandbox ? -1 : 1;
+    const scoreDiff = slotScore(b) - slotScore(a);
+    if (scoreDiff !== 0) return scoreDiff;
+    if (timeFilter === 'earliest') {
       const aOpen = a.openNow ? 1 : 0;
       const bOpen = b.openNow ? 1 : 0;
       return bOpen - aOpen;
-    });
-  }
+    }
+    return 0;
+  });
+}
 
-  return filtered;
+/**
+ * area 文字列から緯度・経度（例: "北緯35.692・東経139.697", "Lat: 35.692, Lng: 139.697", "35.692, 139.697"）を抽出する。
+ */
+export function extractCoordinatesFromArea(
+  area: string,
+): { lat: number; lng: number } | null {
+  const labeledMatch = area.match(
+    /(?:北緯|南緯|北纬|南纬|북위|남위|\blat(?:itude)?\b)\s*[:：=]?\s*([+-]?\d{1,2}(?:\.\d+)?)\D+(?:東経|西経|东经|西经|東經|西經|동경|서경|\b(?:lng|lon(?:gitude)?)\b)\s*[:：=]?\s*([+-]?\d{1,3}(?:\.\d+)?)/i,
+  );
+  const pairMatch =
+    labeledMatch ??
+    area.match(/([+-]?\d{1,2}\.\d+)\s*(?:[,，・·/／]|\s)+\s*([+-]?\d{1,3}\.\d+)/);
+
+  if (!pairMatch) return null;
+
+  const lat = Number.parseFloat(pairMatch[1]);
+  const lng = Number.parseFloat(pairMatch[2]);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+  if (lat < -90 || lat > 90 || lng < -180 || lng > 180) return null;
+
+  return { lat, lng };
 }
 
 /**
@@ -459,20 +1066,43 @@ export async function searchSmartClinics(
     env?: Record<string, string | undefined>;
     fetchImpl?: typeof fetch;
     timeoutMs?: number;
+    now?: Date;
   },
 ): Promise<SmartPlacesResponse> {
+  const baseDate = options?.now ?? new Date();
   const locale = normalizeToSupportedLocale(input.userLocale);
-  const timeFilter: TimeFilterMode =
+  const parsedSlots = parsePreferredSlots(input.preferredSlots ?? []);
+  const firstParsed = parsedSlots[0];
+  const inferredTimeFilter: TimeFilterMode =
     input.timeFilter && TIME_FILTER_MODES.includes(input.timeFilter)
       ? input.timeFilter
+      : firstParsed?.weekday
+      ? 'weekday'
+      : firstParsed?.relativeDay === 'today'
+      ? 'today'
       : 'earliest';
+  const timeFilter: TimeFilterMode = inferredTimeFilter;
+  const parsedWeekday =
+    parsedSlots.find((s) => s.weekday !== null)?.weekday ??
+    (firstParsed ? resolveTargetWeekdayForSlot(firstParsed) : null);
   const weekday: WeekdayCode =
-    input.weekday && WEEKDAY_CODES.includes(input.weekday) ? input.weekday : 'mon';
+    input.weekday && WEEKDAY_CODES.includes(input.weekday)
+      ? input.weekday
+      : parsedWeekday ?? 'mon';
+  const timeBand: WeekdayTimeBand =
+    input.timeBand && WEEKDAY_TIME_BANDS.includes(input.timeBand)
+      ? input.timeBand
+      : firstParsed?.timeBand ?? 'all_day';
   const deptChoice = inferDepartmentChoice(input.department ?? '', input.departmentChoice);
   const deptJa = DEPARTMENT_LABELS_5[deptChoice]['ja-JP'];
   const deptEn = DEPARTMENT_LABELS_5[deptChoice]['en-US'];
   const area = input.area?.trim() || '東京駅周辺';
-  const resolvedSlotLabel = buildSlotLabelForTimeFilter(locale, timeFilter, weekday);
+  const resolvedSlotLabel = buildSlotLabelForTimeFilter(
+    locale,
+    timeFilter,
+    weekday,
+    input.timeBand ? timeBand : timeFilter === 'weekday' ? timeBand : undefined,
+  );
 
   const env = options?.env ?? process.env;
   const apiKey = (
@@ -484,12 +1114,138 @@ export async function searchSmartClinics(
   const fetchFn = options?.fetchImpl ?? fetch;
   const timeoutMs = options?.timeoutMs ?? PLACES_TIMEOUT_MS;
 
+  const placesLangCodeMap: Record<SupportedLocale, string> = {
+    'ja-JP': 'ja',
+    'en-US': 'en',
+    'cmn-Hans-CN': 'zh-CN',
+    'yue-Hant-HK': 'zh-HK',
+    'ko-KR': 'ko',
+    'fr-FR': 'fr',
+  };
+  const deptLocale = DEPARTMENT_LABELS_5[deptChoice][locale];
+  const cleanArea = stripAreaProximityWrapper(area) || area;
+  const frCleanAreaPhrase = formatFrDePhrase(cleanArea);
+
+  const placesCopyMap: Record<
+    SupportedLocale,
+    {
+      fallbackName: (n: number) => string;
+      hoursFallback: string;
+      phoneFallback: string;
+      slotOpen: string;
+      slotClosed: string;
+      distance: string;
+      featureSource: string;
+      featureOpen: string;
+      featureHours: string;
+      reason: string;
+    }
+  > = {
+    'ja-JP': {
+      fallbackName: (n) => `医療機関候補 ${n}`,
+      hoursFallback: '診療時間は窓口またはお電話でご確認ください',
+      phoneFallback: '電話番号は詳細ページ参照',
+      slotOpen: '現在診療時間内（電話で最短枠を確認可能）',
+      slotClosed: '診療時間外（次回診療枠の予約相談）',
+      distance: `${cleanArea} 周辺`,
+      featureSource: 'Google Maps Places 実データ',
+      featureOpen: '現在営業中',
+      featureHours: '営業時間情報あり',
+      reason: `Google Maps Places API から「${cleanArea} × ${deptJa}」で検索された近隣医療機関です。`,
+    },
+    'en-US': {
+      fallbackName: (n) => `Clinic Candidate ${n}`,
+      hoursFallback: 'Please confirm consultation hours by phone or reception',
+      phoneFallback: 'See listing details for phone',
+      slotOpen: 'Open now (call to confirm earliest slot)',
+      slotClosed: 'Currently closed (inquire for next available slot)',
+      distance: `Near ${cleanArea}`,
+      featureSource: 'Google Maps Live Data',
+      featureOpen: 'Open Now',
+      featureHours: 'Hours Listed',
+      reason: `Nearby ${deptEn} clinic found via Google Maps around ${cleanArea}.`,
+    },
+    'cmn-Hans-CN': {
+      fallbackName: (n) => `附近医疗机构 ${n}`,
+      hoursFallback: '请向诊所窗口或致电确认诊疗时间',
+      phoneFallback: '请在详情页查看电话号码',
+      slotOpen: '当前在诊时间内（可致电确认最早预约时段）',
+      slotClosed: '当前非接诊时段（可咨询下次接诊预约）',
+      distance: `${cleanArea} 周边检索结果`,
+      featureSource: 'Google Maps 实时数据',
+      featureOpen: '正在营业',
+      featureHours: '已获取营业时间',
+      reason: `通过 Google Maps 检索到的「${cleanArea} × ${deptLocale}」附近医疗机构。`,
+    },
+    'yue-Hant-HK': {
+      fallbackName: (n) => `附近診所候選 ${n}`,
+      hoursFallback: '請向診所登記處或致電確認應診時間',
+      phoneFallback: '請於詳情頁查看電話號碼',
+      slotOpen: '而家應診中（可致電確認最早預約時段）',
+      slotClosed: '非應診時間（可查詢下個時段預約）',
+      distance: `${cleanArea} 附近搜尋結果`,
+      featureSource: 'Google Maps 實時資料',
+      featureOpen: '目前營業中',
+      featureHours: '已附營業時間',
+      reason: `透過 Google Maps 搜尋到「${cleanArea} × ${deptLocale}」附近醫療機構。`,
+    },
+    'ko-KR': {
+      fallbackName: (n) => `인근 의료기관 ${n}`,
+      hoursFallback: '진료 시간은 창구 또는 전화로 확인해 주세요',
+      phoneFallback: '전화번호는 상세 정보 참조',
+      slotOpen: '현재 진료 중 (전화로 최단 예약 가능 시간 확인 가능)',
+      slotClosed: '현재 휴진 시간 (다음 진료 시간 예약 상담 가능)',
+      distance: `${cleanArea} 주변 검색 결과`,
+      featureSource: 'Google Maps 실시간 데이터',
+      featureOpen: '현재 진료 중',
+      featureHours: '진료시간 정보 있음',
+      reason: `Google Maps에서 「${cleanArea} × ${deptLocale}」 조건으로 검색된 인근 의료기관입니다.`,
+    },
+    'fr-FR': {
+      fallbackName: (n) => `Clinique à proximité ${n}`,
+      hoursFallback: 'Veuillez vérifier les horaires par téléphone',
+      phoneFallback: 'Voir la fiche pour le numéro',
+      slotOpen: 'Ouvert actuellement (appelez pour le prochain créneau)',
+      slotClosed: 'Fermé actuellement (demander le prochain créneau)',
+      distance: `À proximité ${frCleanAreaPhrase}`,
+      featureSource: 'Données Google Maps',
+      featureOpen: 'Ouvert actuellement',
+      featureHours: 'Horaires disponibles',
+      reason: `Établissement (${deptLocale}) trouvé via Google Maps autour ${frCleanAreaPhrase}.`,
+    },
+  };
+  const pCopy = placesCopyMap[locale];
+
   if (apiKey) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
-      const textQuery = `${area} ${input.department?.trim() || deptJa} クリニック 病院`;
-      const response = await fetchFn('https://places.googleapis.com/v1/places:searchText', {
+      const deptQuery = input.department?.trim() || deptJa;
+      const coords = extractCoordinatesFromArea(area);
+      const isOverseasArea = detectClinicLanguageFromLocation({ area }).isOverseas;
+      const textQuery = coords
+        ? isOverseasArea
+          ? `${deptEn} clinic`
+          : `${deptQuery} クリニック`
+        : isOverseasArea
+        ? `${area} ${deptEn} clinic`
+        : `${area} ${deptQuery} クリニック`;
+      const requestBody: Record<string, unknown> = {
+        textQuery,
+        languageCode: placesLangCodeMap[locale],
+        maxResultCount: 5,
+      };
+      if (coords) {
+        requestBody.locationBias = {
+          circle: {
+            center: { latitude: coords.lat, longitude: coords.lng },
+            radius: 1500.0,
+          },
+        };
+      }
+
+      const shouldFetchJaParallel = locale !== 'ja-JP' && !isOverseasArea;
+      const primaryFetchPromise = fetchFn('https://places.googleapis.com/v1/places:searchText', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -497,72 +1253,194 @@ export async function searchSmartClinics(
           'X-Goog-FieldMask':
             'places.id,places.displayName,places.formattedAddress,places.nationalPhoneNumber,places.regularOpeningHours,places.currentOpeningHours',
         },
-        body: JSON.stringify({
-          textQuery,
-          languageCode: 'ja',
-          maxResultCount: 5,
-        }),
+        body: JSON.stringify(requestBody),
         signal: controller.signal,
       });
+
+      const jaSearchPromise = shouldFetchJaParallel
+        ? fetchFn('https://places.googleapis.com/v1/places:searchText', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Goog-Api-Key': apiKey,
+              'X-Goog-FieldMask': 'places.id,places.displayName,places.formattedAddress',
+            },
+            body: JSON.stringify({
+              ...requestBody,
+              languageCode: 'ja',
+              maxResultCount: 10,
+            }),
+            signal: controller.signal,
+          }).catch(() => null)
+        : Promise.resolve(null);
+
+      const [response, jaResponse] = await Promise.all([primaryFetchPromise, jaSearchPromise]);
 
       if (response.ok) {
         const payload = (await response.json()) as GooglePlacesTextSearchPayload;
         const rawPlaces = Array.isArray(payload.places) ? payload.places : [];
         if (rawPlaces.length > 0) {
-          const mapped: ClinicCandidate[] = rawPlaces
-            .filter((item) => Boolean(item.displayName?.text))
-            .slice(0, 4)
-            .map((item, idx) => {
-              const name = item.displayName?.text?.trim() || `医療機関候補 ${idx + 1}`;
-              const address = item.formattedAddress?.trim() || area;
-              const weekdayLines =
-                item.currentOpeningHours?.weekdayDescriptions ??
-                item.regularOpeningHours?.weekdayDescriptions;
-              const hoursText =
-                weekdayLines && weekdayLines.length > 0
-                  ? weekdayLines.slice(0, 2).join(' / ')
-                  : '診療時間は窓口またはお電話でご確認ください';
-              const openNow = item.currentOpeningHours?.openNow ?? true;
-              const supportedWeekdays = parseSupportedWeekdaysFromDescriptions(weekdayLines);
+          const jaPlacesById = new Map<string, { nameJa?: string; addressJa?: string }>();
+          if (jaResponse && jaResponse.ok) {
+            try {
+              const jaPayload = (await jaResponse.json()) as GooglePlacesTextSearchPayload;
+              const jaRawPlaces = Array.isArray(jaPayload.places) ? jaPayload.places : [];
+              for (const jpItem of jaRawPlaces) {
+                if (!jpItem.id) continue;
+                const nameJaText = jpItem.displayName?.text?.trim();
+                const addrJaText = jpItem.formattedAddress?.trim()
+                  ? normalizeJapaneseDomesticAddress(jpItem.formattedAddress.trim())
+                  : undefined;
+                if (nameJaText || addrJaText) {
+                  jaPlacesById.set(jpItem.id, {
+                    nameJa: nameJaText || undefined,
+                    addressJa: addrJaText || undefined,
+                  });
+                }
+              }
+            } catch {
+              // ignore Japanese parallel payload parse errors
+            }
+          }
 
-              return {
-                id: item.id ? `gplaces-${item.id}` : `gplaces-${idx + 1}`,
-                placeId: item.id,
-                name,
-                nameEn: name,
-                isSandbox: false,
-                departments: [input.department?.trim() || deptJa],
-                departmentsEn: [deptEn],
-                address,
-                addressEn: address,
-                phone: item.nationalPhoneNumber?.trim() || '電話番号は詳細ページ参照',
-                openNow,
-                earliestSlotLabel: openNow
-                  ? '現在診療時間内（電話で最短枠を確認可能）'
-                  : '診療時間外（次回診療枠の予約相談）',
-                supportedWeekdays,
-                mapQuery: address,
-                hours: hoursText,
-                distanceNote: `${area} エリア検索結果`,
-                distanceNoteEn: `Near ${area}`,
-                features: [
-                  'Google Maps Places 実データ',
-                  openNow ? '現在営業中' : '営業時間情報あり',
-                ],
-                matchReason: `Google Maps Places API から「${area} × ${deptJa}」で検索された近隣医療機関です。`,
-                matchReasonEn: `Nearby ${deptEn} clinic found via Google Maps Places API around ${area}.`,
-              };
+          const topRawPlaces = rawPlaces
+            .filter((item) => Boolean(item.displayName?.text))
+            .slice(0, 4);
+
+          if (locale !== 'ja-JP') {
+            const missingJaItems = topRawPlaces.filter((item) => {
+              if (!item.id) return false;
+              const isItemOverseas = detectClinicLanguageFromLocation({
+                clinicName: item.displayName?.text,
+                clinicAddress: item.formattedAddress,
+                area,
+              }).isOverseas;
+              if (isItemOverseas) return false;
+              const existing = jaPlacesById.get(item.id);
+              return !existing?.nameJa || !existing?.addressJa;
             });
 
+            if (missingJaItems.length > 0) {
+              const detailController = new AbortController();
+              const detailTimer = setTimeout(
+                () => detailController.abort(),
+                Math.min(1_500, timeoutMs),
+              );
+              try {
+                await Promise.allSettled(
+                  missingJaItems.map(async (item) => {
+                    const rawId = item.id!;
+                    const cleanId = rawId.replace(/^places\//, '');
+                    const detailRes = await fetchFn(
+                      `https://places.googleapis.com/v1/places/${encodeURIComponent(cleanId)}?languageCode=ja`,
+                      {
+                        method: 'GET',
+                        headers: {
+                          'X-Goog-Api-Key': apiKey,
+                          'X-Goog-FieldMask': 'displayName,formattedAddress',
+                        },
+                        signal: detailController.signal,
+                      },
+                    );
+                    if (!detailRes.ok) return;
+                    const detail = (await detailRes.json()) as GooglePlacesApiItem;
+                    const detailNameJa = detail.displayName?.text?.trim();
+                    const detailAddrJa = detail.formattedAddress?.trim()
+                      ? normalizeJapaneseDomesticAddress(detail.formattedAddress.trim())
+                      : undefined;
+                    if (detailNameJa || detailAddrJa) {
+                      const prev = jaPlacesById.get(rawId);
+                      jaPlacesById.set(rawId, {
+                        nameJa: detailNameJa || prev?.nameJa,
+                        addressJa: detailAddrJa || prev?.addressJa,
+                      });
+                    }
+                  }),
+                );
+              } catch {
+                // ignore detail lookup failure
+              } finally {
+                clearTimeout(detailTimer);
+              }
+            }
+          }
+
+          const mapped: ClinicCandidate[] = topRawPlaces.map((item, idx) => {
+            const localizedName = item.displayName?.text?.trim() || pCopy.fallbackName(idx + 1);
+            const rawLocalizedAddress = item.formattedAddress?.trim() || area;
+            const localizedAddress = formatAddressFloorForLocale(rawLocalizedAddress, locale);
+            const isDomesticClinic = !detectClinicLanguageFromLocation({
+              clinicName: localizedName,
+              clinicAddress: rawLocalizedAddress,
+              area,
+            }).isOverseas;
+            const jaEntry = isDomesticClinic && item.id ? jaPlacesById.get(item.id) : undefined;
+            const nameJa = isDomesticClinic
+              ? normalizeJapaneseDomesticClinicName(jaEntry?.nameJa || localizedName)
+              : localizedName;
+            const addressJa = isDomesticClinic
+              ? jaEntry?.addressJa || normalizeJapaneseDomesticAddress(rawLocalizedAddress)
+              : rawLocalizedAddress;
+            const weekdayLines =
+              item.currentOpeningHours?.weekdayDescriptions ??
+              item.regularOpeningHours?.weekdayDescriptions;
+            const hoursText =
+              weekdayLines && weekdayLines.length > 0
+                ? formatTodayAndTomorrowHours({
+                    weekdayDescriptions: weekdayLines,
+                    locale,
+                    baseDate,
+                  })
+                : pCopy.hoursFallback;
+            const openNow = item.currentOpeningHours?.openNow ?? true;
+            const supportedWeekdays = parseSupportedWeekdaysFromDescriptions(weekdayLines);
+
+            return {
+              id: item.id ? `gplaces-${item.id}` : `gplaces-${idx + 1}`,
+              placeId: item.id,
+              name: nameJa,
+              nameEn: localizedName,
+              isSandbox: false,
+              departments: [input.department?.trim() || deptJa],
+              departmentsEn: [deptLocale],
+              address: addressJa,
+              addressEn: localizedAddress,
+              phone: item.nationalPhoneNumber?.trim() || pCopy.phoneFallback,
+              openNow,
+              earliestSlotLabel: openNow ? pCopy.slotOpen : pCopy.slotClosed,
+              supportedWeekdays,
+              mapQuery: addressJa,
+              hours: hoursText,
+              distanceNote: placesCopyMap['ja-JP'].distance,
+              distanceNoteEn: pCopy.distance,
+              features: [
+                pCopy.featureSource,
+                openNow ? pCopy.featureOpen : pCopy.featureHours,
+              ],
+              matchReason: placesCopyMap['ja-JP'].reason,
+              matchReasonEn: pCopy.reason,
+            };
+          });
+
           if (mapped.length > 0) {
-            const combined = filterAndRankClinics(
-              [SANDBOX_CLINIC, ...mapped],
+            const rankedReal = filterAndRankClinics(
+              mapped,
               timeFilter,
               weekday,
+              parsedSlots,
             );
+            if (rankedReal.length > 0) {
+              return {
+                places: rankedReal,
+                source: 'google_places',
+                resolvedSlotLabel,
+                appliedFilter: timeFilter,
+                appliedWeekday: timeFilter === 'weekday' ? weekday : undefined,
+              };
+            }
             return {
-              places: combined,
-              source: 'google_places',
+              places: [SANDBOX_CLINIC],
+              source: 'mock_fallback',
               resolvedSlotLabel,
               appliedFilter: timeFilter,
               appliedWeekday: timeFilter === 'weekday' ? weekday : undefined,
@@ -577,11 +1455,12 @@ export async function searchSmartClinics(
     }
   }
 
-  const mockCandidates = buildMockClinics({ deptChoice, area, locale });
+  const mockCandidates = buildMockClinics({ deptChoice, area, locale, baseDate });
   const ranked = filterAndRankClinics(
     [SANDBOX_CLINIC, ...mockCandidates],
     timeFilter,
     weekday,
+    parsedSlots,
   );
 
   return {

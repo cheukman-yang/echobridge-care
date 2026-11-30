@@ -75,7 +75,6 @@ export function PolishReviewPanel({
               className="flex flex-wrap justify-between gap-x-2 text-[13px] font-bold text-ink-2"
             >
               <span>AIの案（編集できます）</span>
-              <span className="truncate font-normal">{state.model}</span>
             </label>
             <textarea
               id="polish-draft"

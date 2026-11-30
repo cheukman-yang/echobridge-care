@@ -29,7 +29,7 @@ export function LocalStorageBadge({
         data-testid="local-storage-badge"
         title={sharedCopy.localCompactTitle}
         className={cx(
-          'inline-flex items-center gap-1 rounded-full border border-voice/40 bg-voice-soft px-2.5 py-1 text-[11px] font-bold text-voice-strong whitespace-nowrap',
+          'inline-flex items-center gap-1 rounded-full border border-voice/40 bg-voice-soft px-2.5 py-1 text-[11px] font-bold text-voice-strong whitespace-nowrap select-none',
           className,
         )}
       >
@@ -43,7 +43,7 @@ export function LocalStorageBadge({
     <div
       data-testid="local-storage-badge"
       className={cx(
-        'flex items-start gap-2.5 rounded-xl border border-voice/35 bg-voice-soft px-3.5 py-2.5 text-[13px] leading-relaxed text-ink',
+        'flex items-start gap-2.5 rounded-xl border border-voice/35 bg-voice-soft px-3.5 py-2.5 text-[13px] leading-relaxed text-ink select-none',
         className,
       )}
     >

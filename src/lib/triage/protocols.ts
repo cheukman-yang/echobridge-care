@@ -2,39 +2,28 @@ import { Firestore } from '@google-cloud/firestore';
 import type { DepartmentChoice } from '../careTypes';
 import type { Localized5Map } from '../i18n';
 import type { SupportedLocale } from '../userLanguage';
+import {
+  FDMA_PROTOCOL_OFFICIAL_SOURCE_JA,
+  SYMPTOM_CODES,
+} from './types';
+import type {
+  PhoneTriageCategory,
+  ProtocolDataSource,
+  SymptomCode,
+  UrgencyLevel,
+} from './types';
 
-export type UrgencyLevel = 'EMERGENCY' | 'URGENT' | 'STANDARD';
-
-export const SYMPTOM_CODES = [
-  'chest_pain',
-  'dyspnea',
-  'consciousness_disorder',
-  'paralysis',
-  'severe_bleeding',
-  'anaphylaxis_signs',
-  'severe_headache_sudden',
-  'high_fever',
-  'abdominal_pain',
-  'child_acute_fever',
-  'dizziness',
-  'minor_burn_injury',
-  'fever_mild',
-  'sore_throat',
-  'cough_phlegm',
-  'rash',
-  'headache',
-  'nausea',
-] as const;
-
-export type SymptomCode = (typeof SYMPTOM_CODES)[number];
+export { SYMPTOM_CODES };
+export type { PhoneTriageCategory, ProtocolDataSource, SymptomCode, UrgencyLevel };
 
 export function isSymptomCode(value: unknown): value is SymptomCode {
   return typeof value === 'string' && (SYMPTOM_CODES as readonly string[]).includes(value);
 }
 
 /**
- * 総務省消防庁『救急車利用マニュアル』および厚生労働省・総務省消防庁『#7119 緊急度判定プロトコル』に準拠した
- * 構造化トリアージマスタレコード。病名は一切含めず、緊急度・推奨診療科・行動指針のみを定義する。
+ * 総務省消防庁『緊急度判定プロトコル Ver.3（家庭自己判断／電話相談）』に準拠した
+ * 構造化トリアージマスタレコード。病名は一切含めず、公式症候分類・電話相談カテゴリ（A / non-A）・
+ * 緊急度・推奨診療科・行動指針のみを定義する。
  */
 export interface TriageProtocol {
   symptom_code: SymptomCode;
@@ -42,11 +31,14 @@ export interface TriageProtocol {
   is_red_flag: boolean;
   department_choice: DepartmentChoice;
   recommended_department: Localized5Map;
-  protocol_id: string;
   protocol_source: string;
+  guide_symptom_ref: string;
+  phone_symptom_ref: string;
+  phone_category: PhoneTriageCategory;
+  symptom_classification: Localized5Map;
   label: Localized5Map;
   action_guide: Localized5Map;
-  /** ローカル開発・オフライン・安全ゲート多重化のための5言語キーワード一覧 */
+  /** ローカル開発・オフライン・安全ゲート多重化のための6言語キーワード一覧 */
   keywords: readonly string[];
 }
 
@@ -69,8 +61,18 @@ export const OFFICIAL_TRIAGE_PROTOCOLS: readonly TriageProtocol[] = [
       'ko-KR': '응급실 (순환기·응급의학과)',
       'fr-FR': 'Urgences (Cardiologie / Urgences vitales)',
     },
-    protocol_id: 'FDMA-EM-001',
-    protocol_source: '総務省消防庁『救急車利用マニュアル』（成人の胸痛・圧迫感） / FDMA Ambulance Guide',
+    protocol_source: FDMA_PROTOCOL_OFFICIAL_SOURCE_JA,
+    guide_symptom_ref: '症候8「胸が痛い（成人）」',
+    phone_symptom_ref: '症候8「胸が痛い（成人）」',
+    phone_category: 'A',
+    symptom_classification: {
+      'ja-JP': '症候8「胸が痛い（成人）」（Aカテゴリ）',
+      'en-US': 'Symptom #8 "Chest Pain (Adult)" (Category A)',
+      'cmn-Hans-CN': '症候8“胸痛（成人）”（电话咨询 A类）',
+      'yue-Hant-HK': '症候8「心口痛（成人）」（電話諮詢 A類）',
+      'ko-KR': '증후 8 「흉통(성인)」 (A카테고리)',
+      'fr-FR': 'Symptôme n°8 « Douleur thoracique (Adulte) » (Catégorie A)',
+    },
     label: {
       'ja-JP': '激しい胸痛・胸の圧迫感',
       'en-US': 'Severe Chest Pain / Pressure',
@@ -109,8 +111,18 @@ export const OFFICIAL_TRIAGE_PROTOCOLS: readonly TriageProtocol[] = [
       'ko-KR': '응급실 (호흡기·응급의학과)',
       'fr-FR': 'Urgences (Pneumologie / Urgences)',
     },
-    protocol_id: 'FDMA-EM-002',
-    protocol_source: '総務省消防庁『救急車利用マニュアル』（急な息切れ・呼吸困難） / FDMA Ambulance Guide',
+    protocol_source: FDMA_PROTOCOL_OFFICIAL_SOURCE_JA,
+    guide_symptom_ref: '症候1「息が苦しい（成人）」',
+    phone_symptom_ref: '症候1「息が苦しい（成人）」',
+    phone_category: 'A',
+    symptom_classification: {
+      'ja-JP': '症候1「息が苦しい（成人）」（Aカテゴリ）',
+      'en-US': 'Symptom #1 "Difficulty Breathing (Adult)" (Category A)',
+      'cmn-Hans-CN': '症候1“呼吸困难（成人）”（电话咨询 A类）',
+      'yue-Hant-HK': '症候1「呼吸困難（成人）」（電話諮詢 A類）',
+      'ko-KR': '증후 1 「호흡곤란(성인)」 (A카테고리)',
+      'fr-FR': 'Symptôme n°1 « Difficulté respiratoire (Adulte) » (Catégorie A)',
+    },
     label: {
       'ja-JP': '強い息苦しさ・呼吸困難',
       'en-US': 'Difficulty Breathing / Shortness of Breath',
@@ -129,6 +141,7 @@ export const OFFICIAL_TRIAGE_PROTOCOLS: readonly TriageProtocol[] = [
     },
     keywords: [
       '呼吸困難', '息苦し', '息ができ', '息切れがひどい',
+      '呼吸をしていない', '息がない', '声が出せない', '顔色が悪い',
       'shortness of breath', 'difficulty breathing', "can't breathe", 'cannot breathe', 'dyspnea',
       'essoufflement', 'difficulté à respirer',
       '呼吸困难', '喘不上气', '透不过气',
@@ -149,8 +162,18 @@ export const OFFICIAL_TRIAGE_PROTOCOLS: readonly TriageProtocol[] = [
       'ko-KR': '응급실 (신경과·응급의료센터)',
       'fr-FR': 'Urgences (Neurologie / Soins intensifs)',
     },
-    protocol_id: 'FDMA-EM-003',
-    protocol_source: '総務省消防庁『救急車利用マニュアル』（意識障害・けいれん） / FDMA Ambulance Guide',
+    protocol_source: FDMA_PROTOCOL_OFFICIAL_SOURCE_JA,
+    guide_symptom_ref: '症候5「意識がおかしい（成人）」・症候6「けいれん（成人）」',
+    phone_symptom_ref: '症候5「意識がおかしい（成人）」・症候6「けいれん（成人）」',
+    phone_category: 'A',
+    symptom_classification: {
+      'ja-JP': '症候5「意識がおかしい（成人）」・症候6「けいれん（成人）」（Aカテゴリ）',
+      'en-US': 'Symptoms #5 "Altered Consciousness" / #6 "Seizure" (Category A)',
+      'cmn-Hans-CN': '症候5“意识异常”・症候6“抽搐（成人）”（电话咨询 A类）',
+      'yue-Hant-HK': '症候5「神志不清」・症候6「抽筋（成人）」（電話諮詢 A類）',
+      'ko-KR': '증후 5 「의식 이상」 · 증후 6 「경련(성인)」 (A카테고리)',
+      'fr-FR': 'Symptômes n°5 « Trouble de la conscience » / n°6 « Convulsions » (Catégorie A)',
+    },
     label: {
       'ja-JP': '意識もうろう・失神・けいれん',
       'en-US': 'Altered Consciousness / Fainting / Seizure',
@@ -169,6 +192,7 @@ export const OFFICIAL_TRIAGE_PROTOCOLS: readonly TriageProtocol[] = [
     },
     keywords: [
       '意識障害', '意識がもうろう', '意識がない', 'けいれん', '痙攣', '失神',
+      '脈がない', '心臓が止まっている', '呼びかけても反応がない', '反応がない', '冷や汗',
       'unconscious', 'fainting', 'seizure', 'convulsion', 'passed out',
       'évanouissement', 'convulsions', 'perte de connaissance',
       '意识模糊', '晕倒', '抽搐', '昏迷',
@@ -189,8 +213,18 @@ export const OFFICIAL_TRIAGE_PROTOCOLS: readonly TriageProtocol[] = [
       'ko-KR': '응급실 (신경외과·신경과)',
       'fr-FR': 'Urgences (Neurochirurgie / Neurologie)',
     },
-    protocol_id: 'FDMA-EM-004',
-    protocol_source: '総務省消防庁『救急車利用マニュアル』（手足の麻痺・ろれつ困難） / FDMA Ambulance Guide',
+    protocol_source: FDMA_PROTOCOL_OFFICIAL_SOURCE_JA,
+    guide_symptom_ref: '症候10「ろれつが回らない（成人）」・症候24「しびれ（成人）」',
+    phone_symptom_ref: '症候10「ろれつが回らない（成人）」・症候33「しびれ（成人）」',
+    phone_category: 'A',
+    symptom_classification: {
+      'ja-JP': '受診ガイド 症候10・24 / 電話相談 症候10・33「ろれつが回らない・しびれ（成人）」（Aカテゴリ）',
+      'en-US': 'Symptoms #10 & #24/#33 "Slurred Speech / Numbness (Adult)" (Category A)',
+      'cmn-Hans-CN': '症候 #10・#24/#33“构音障碍／肢体麻木（成人）”（电话咨询 A类）',
+      'yue-Hant-HK': '症候 #10・#24/#33「講嘢唔清／手腳麻痺（成人）」（電話諮詢 A類）',
+      'ko-KR': '증후 #10 · #24/#33 「발음 어눌 · 저림/마비(성인)」 (A카테고리)',
+      'fr-FR': 'Symptômes n°10 & n°24/33 « Trouble de l’élocution / Engourdissement » (Catégorie A)',
+    },
     label: {
       'ja-JP': '片側の手足の麻痺・しびれ・ろれつ困難',
       'en-US': 'Sudden Limb Weakness / Facial Droop / Slurred Speech',
@@ -229,8 +263,18 @@ export const OFFICIAL_TRIAGE_PROTOCOLS: readonly TriageProtocol[] = [
       'ko-KR': '응급실 (외과·외상센터)',
       'fr-FR': 'Urgences (Chirurgie / Traumatologie)',
     },
-    protocol_id: 'FDMA-EM-005',
-    protocol_source: '総務省消防庁『救急車利用マニュアル』（大量出血・吐血・下血） / FDMA Ambulance Guide',
+    protocol_source: FDMA_PROTOCOL_OFFICIAL_SOURCE_JA,
+    guide_symptom_ref: '症候20「吐血・下血・血便（成人）」',
+    phone_symptom_ref: '症候22「吐血・下血・血便（成人）」・症候50「出血（成人・小児）」',
+    phone_category: 'non-A',
+    symptom_classification: {
+      'ja-JP': '受診ガイド 症候20 / 電話相談 症候22・50「吐血・下血・血便／出血」',
+      'en-US': 'Symptoms #20/#22 "GI Bleeding" · Phone #50 "Severe Bleeding"',
+      'cmn-Hans-CN': '症候 #20/#22“呕血・便血”・电话咨询 症候50“出血”',
+      'yue-Hant-HK': '症候 #20/#22「嘔血・便血」・電話諮詢 症候50「出血」',
+      'ko-KR': '증후 #20/#22 「토혈·하혈·혈변」 · 전화상담 증후 50 「출혈」',
+      'fr-FR': 'Symptômes n°20/22 « Hémorragie digestive » · Tél. n°50 « Saignement »',
+    },
     label: {
       'ja-JP': '止まらない大量出血・吐血・下血',
       'en-US': 'Severe Uncontrolled Bleeding / Vomiting Blood',
@@ -269,8 +313,18 @@ export const OFFICIAL_TRIAGE_PROTOCOLS: readonly TriageProtocol[] = [
       'ko-KR': '응급실 (급성 알레르기 응급)',
       'fr-FR': 'Urgences (Réaction allergique aiguë)',
     },
-    protocol_id: 'FDMA-EM-006',
-    protocol_source: '総務省消防庁『救急車利用マニュアル』（急激な全身発疹・喉や唇の腫れ） / FDMA Ambulance Guide',
+    protocol_source: FDMA_PROTOCOL_OFFICIAL_SOURCE_JA,
+    guide_symptom_ref: '症候26「アレルギー（成人・小児）」',
+    phone_symptom_ref: '症候37「アレルギー（成人・小児）」',
+    phone_category: 'non-A',
+    symptom_classification: {
+      'ja-JP': '受診ガイド 症候26 / 電話相談 症候37「アレルギー（成人・小児）」',
+      'en-US': 'Guide #26 / Phone #37 "Allergy (Adult & Child)"',
+      'cmn-Hans-CN': '就诊指南 症候26 / 电话咨询 症候37“过敏（成人・儿童）”',
+      'yue-Hant-HK': '求診指南 症候26 / 電話諮詢 症候37「過敏反應（成人・小童）」',
+      'ko-KR': '수진가이드 증후 26 / 전화상담 증후 37 「알레르기(성인·소아)」',
+      'fr-FR': 'Guide n°26 / Tél. n°37 « Allergie (Adulte & Enfant) »',
+    },
     label: {
       'ja-JP': '食後・服薬後の全身じんましん＋息苦しさ・唇や喉の腫れ',
       'en-US': 'Widespread Hives with Throat/Lip Swelling or Breathing Trouble',
@@ -309,8 +363,18 @@ export const OFFICIAL_TRIAGE_PROTOCOLS: readonly TriageProtocol[] = [
       'ko-KR': '응급실 (신경외과)',
       'fr-FR': 'Urgences (Neurochirurgie)',
     },
-    protocol_id: 'FDMA-EM-007',
-    protocol_source: '総務省消防庁『救急車利用マニュアル』（突然の激しい頭痛） / FDMA Ambulance Guide',
+    protocol_source: FDMA_PROTOCOL_OFFICIAL_SOURCE_JA,
+    guide_symptom_ref: '症候7「頭痛（成人）」',
+    phone_symptom_ref: '症候7「頭痛（成人）」',
+    phone_category: 'A',
+    symptom_classification: {
+      'ja-JP': '症候7「頭痛（成人）」（Aカテゴリ・突然の激痛）',
+      'en-US': 'Symptom #7 "Headache (Adult)" (Category A · Sudden Severe)',
+      'cmn-Hans-CN': '症候7“头痛（成人）”（电话咨询 A类・突发剧痛）',
+      'yue-Hant-HK': '症候7「頭痛（成人）」（電話諮詢 A類・突然劇痛）',
+      'ko-KR': '증후 7 「두통(성인)」 (A카테고리 · 돌발성 극심한 두통)',
+      'fr-FR': 'Symptôme n°7 « Céphalée (Adulte) » (Catégorie A · Brutale)',
+    },
     label: {
       'ja-JP': '突然起きた経験のない激しい頭痛',
       'en-US': 'Sudden Worst-Ever Severe Headache',
@@ -353,8 +417,18 @@ export const OFFICIAL_TRIAGE_PROTOCOLS: readonly TriageProtocol[] = [
       'ko-KR': '내과 (발열 클리닉)',
       'fr-FR': 'Médecine interne (Consultation fièvre)',
     },
-    protocol_id: 'MHLW-7119-011',
-    protocol_source: '厚生労働省・総務省消防庁『#7119 緊急度判定プロトコル』（成人の高熱・悪寒）',
+    protocol_source: FDMA_PROTOCOL_OFFICIAL_SOURCE_JA,
+    guide_symptom_ref: '症候13「発熱（成人）」',
+    phone_symptom_ref: '症候14「発熱（成人）」',
+    phone_category: 'non-A',
+    symptom_classification: {
+      'ja-JP': '受診ガイド 症候13 / 電話相談 症候14「発熱（成人）」',
+      'en-US': 'Guide #13 / Phone #14 "Fever (Adult)"',
+      'cmn-Hans-CN': '就诊指南 症候13 / 电话咨询 症候14“发热（成人）”',
+      'yue-Hant-HK': '求診指南 症候13 / 電話諮詢 症候14「發燒（成人）」',
+      'ko-KR': '수진가이드 증후 13 / 전화상담 증후 14 「발열(성인)」',
+      'fr-FR': 'Guide n°13 / Tél. n°14 « Fièvre (Adulte) »',
+    },
     label: {
       'ja-JP': '38.5℃以上の高熱・強い悪寒',
       'en-US': 'High Fever (≥38.5°C) / Chills',
@@ -393,8 +467,18 @@ export const OFFICIAL_TRIAGE_PROTOCOLS: readonly TriageProtocol[] = [
       'ko-KR': '내과 · 소화기내과',
       'fr-FR': 'Médecine interne / Gastro-entérologie',
     },
-    protocol_id: 'MHLW-7119-014',
-    protocol_source: '厚生労働省・総務省消防庁『#7119 緊急度判定プロトコル』（腹痛）',
+    protocol_source: FDMA_PROTOCOL_OFFICIAL_SOURCE_JA,
+    guide_symptom_ref: '症候16「腹痛（成人）」',
+    phone_symptom_ref: '症候17「腹痛（成人）」',
+    phone_category: 'non-A',
+    symptom_classification: {
+      'ja-JP': '受診ガイド 症候16 / 電話相談 症候17「腹痛（成人）」',
+      'en-US': 'Guide #16 / Phone #17 "Abdominal Pain (Adult)"',
+      'cmn-Hans-CN': '就诊指南 症候16 / 电话咨询 症候17“腹痛（成人）”',
+      'yue-Hant-HK': '求診指南 症候16 / 電話諮詢 症候17「腹痛（成人）」',
+      'ko-KR': '수진가이드 증후 16 / 전화상담 증후 17 「복통(성인)」',
+      'fr-FR': 'Guide n°16 / Tél. n°17 « Douleur abdominale (Adulte) »',
+    },
     label: {
       'ja-JP': '持続する腹痛・胃痛',
       'en-US': 'Persistent Abdominal / Stomach Pain',
@@ -433,8 +517,18 @@ export const OFFICIAL_TRIAGE_PROTOCOLS: readonly TriageProtocol[] = [
       'ko-KR': '소아과',
       'fr-FR': 'Pédiatrie',
     },
-    protocol_id: 'MHLW-7119-PED-002',
-    protocol_source: '厚生労働省『小児救急電話相談（#8000 / #7119）緊急度判定プロトコル』',
+    protocol_source: FDMA_PROTOCOL_OFFICIAL_SOURCE_JA,
+    guide_symptom_ref: '症候44「発熱（小児）」',
+    phone_symptom_ref: '症候P-1「発熱（小児）」',
+    phone_category: 'non-A',
+    symptom_classification: {
+      'ja-JP': '受診ガイド 症候44 / 電話相談 症候P-1「発熱（小児）」',
+      'en-US': 'Guide #44 / Phone P-1 "Fever (Pediatric)"',
+      'cmn-Hans-CN': '就诊指南 症候44 / 电话咨询 症候P-1“发热（小儿）”',
+      'yue-Hant-HK': '求診指南 症候44 / 電話諮詢 症候P-1「發燒（小兒）」',
+      'ko-KR': '수진가이드 증후 44 / 전화상담 증후 P-1 「발열(소아)」',
+      'fr-FR': 'Guide n°44 / Tél. P-1 « Fièvre (Pédiatrie) »',
+    },
     label: {
       'ja-JP': '子どもの急な発熱・体調不良',
       'en-US': "Child's Acute Fever / Illness",
@@ -473,8 +567,18 @@ export const OFFICIAL_TRIAGE_PROTOCOLS: readonly TriageProtocol[] = [
       'ko-KR': '이비인후과 · 내과',
       'fr-FR': 'ORL / Médecine interne',
     },
-    protocol_id: 'MHLW-7119-018',
-    protocol_source: '厚生労働省・総務省消防庁『#7119 緊急度判定プロトコル』（めまい・ふらつき）',
+    protocol_source: FDMA_PROTOCOL_OFFICIAL_SOURCE_JA,
+    guide_symptom_ref: '症候23「めまい・ふらつき（成人）」',
+    phone_symptom_ref: '症候32「めまい・ふらつき（成人）」',
+    phone_category: 'non-A',
+    symptom_classification: {
+      'ja-JP': '受診ガイド 症候23 / 電話相談 症候32「めまい・ふらつき（成人）」',
+      'en-US': 'Guide #23 / Phone #32 "Dizziness / Vertigo (Adult)"',
+      'cmn-Hans-CN': '就诊指南 症候23 / 电话咨询 症候32“头晕・眩晕（成人）”',
+      'yue-Hant-HK': '求診指南 症候23 / 電話諮詢 症候32「頭暈・腳步浮浮（成人）」',
+      'ko-KR': '수진가이드 증후 23 / 전화상담 증후 32 「어지럼증(성인)」',
+      'fr-FR': 'Guide n°23 / Tél. n°32 « Vertiges / Étourdissements (Adulte) »',
+    },
     label: {
       'ja-JP': 'めまい・立ちくらみ・耳鳴り',
       'en-US': 'Dizziness / Vertigo / Tinnitus',
@@ -501,6 +605,59 @@ export const OFFICIAL_TRIAGE_PROTOCOLS: readonly TriageProtocol[] = [
     ],
   },
   {
+    symptom_code: 'orthopedic_trauma',
+    urgency_level: 'URGENT',
+    is_red_flag: false,
+    department_choice: 'orthopedics',
+    recommended_department: {
+      'ja-JP': '整形外科',
+      'en-US': 'Orthopedics',
+      'cmn-Hans-CN': '骨科（整形外科）',
+      'yue-Hant-HK': '骨科（整形外科）',
+      'ko-KR': '정형외과',
+      'fr-FR': 'Orthopédie',
+    },
+    protocol_source: FDMA_PROTOCOL_OFFICIAL_SOURCE_JA,
+    guide_symptom_ref: '症候39「手足・顔面のけが（成人・小児）」・症候22「腰が痛い（成人）」',
+    phone_symptom_ref: '症候58「外傷および熱傷の応急処置（成人・小児）」・症候12「腰・背中が痛い（成人）」',
+    phone_category: 'non-A',
+    symptom_classification: {
+      'ja-JP': '受診ガイド 症候39・22 / 電話相談 症候58「手足のけが・骨折疑い・外傷・腰痛」',
+      'en-US': 'Guide #39/#22 / Phone #58 "Limb Injury, Suspected Fracture, Trauma & Back Pain"',
+      'cmn-Hans-CN': '就诊指南 症候39・22 / 电话咨询 症候58“四肢外伤・疑似骨折・扭伤与腰痛”',
+      'yue-Hant-HK': '求診指南 症候39・22 / 電話諮詢 症候58「手腳外傷・懷疑骨折・拗柴與腰痛」',
+      'ko-KR': '수진가이드 증후 39·22 / 전화상담 증후 58 「사지 외상·골절 의심·염좌·요통」',
+      'fr-FR': 'Guide n°39/22 / Tél. n°58 « Traumatisme des membres, suspicion de fracture & lombalgie »',
+    },
+    label: {
+      'ja-JP': '骨折の疑い・捻挫・打撲・切り傷・歩行困難・関節や腰の痛み',
+      'en-US': 'Suspected Fracture / Sprain / Contusion / Cut / Difficulty Walking / Joint & Back Pain',
+      'cmn-Hans-CN': '疑似骨折／扭伤／挫伤／割伤／行走困难／关节与腰痛',
+      'yue-Hant-HK': '懷疑骨折／拗柴扭傷／撞傷／割傷／行唔到／關節與腰痛',
+      'ko-KR': '골절 의심 · 염좌 · 타박상 · 열상 · 보행 곤란 · 관절/허리 통증',
+      'fr-FR': 'Suspicion de fracture / Entorse / Contusion / Plaie / Difficulté à marcher',
+    },
+    action_guide: {
+      'ja-JP': '骨折・歩行困難・強い腫れや変形の疑いがある場合は、患部を無理に動かさず固定・冷却したうえで早急に整形外科をご受診ください（激しい変形・しびれ・止まらない出血時は 119番 または #7119 へご相談ください）。',
+      'en-US': 'If fracture, inability to walk, or severe swelling is suspected, keep the injured area still and supported and visit Orthopedics promptly (call 119 or #7119 if there is severe deformity, numbness, or heavy bleeding).',
+      'cmn-Hans-CN': '如怀疑骨折、无法行走或剧烈肿痛，请避免强行移动患处并适当固定冰敷，尽快前往骨科（整形外科）就诊（若出现明显畸形、麻木或出血不止，请立即拨打119或#7119）。',
+      'yue-Hant-HK': '如果懷疑骨折、行唔到或者嚴重腫痛，請唔好夾硬郁動患處並妥善固定冰敷，盡快去骨科（整形外科）求診（如有明顯變形、麻痺或流血不止，請即刻打119或#7119）。',
+      'ko-KR': '골절이나 보행 곤란, 심한 부종이 의심되는 경우 환부를 무리하게 움직이지 말고 고정·냉찜질한 뒤 신속히 정형외과를 방문하세요(심한 변형·마비·지혈 불가 출혈 시 119 또는 #7119 연락).',
+      'fr-FR': 'En cas de suspicion de fracture ou d’impossibilité de marcher, immobilisez la zone sans forcer et consultez rapidement un service d’orthopédie (appelez le 119 ou le #7119 en cas de déformation sévère ou d’hémorragie).',
+    },
+    keywords: [
+      '整形外科', '骨', '折った', '折れた', '骨折', 'ひび', 'ヒビ', '捻挫', 'ねんざ',
+      '打撲', '打ち身', '脱臼', '怪我', 'けが', 'ケガ', '切り傷', 'やけど', '火傷',
+      '歩けない', '立てない', '腰痛', '腰が痛', '関節', '膝が痛', '足首', '突き指',
+      'fracture', 'broken', 'broke my', 'sprain', 'bruise', 'dislocation',
+      'orthopedic', "can't walk", 'cannot walk', 'joint pain', 'back pain', 'injury',
+      'cassé', 'entorse', 'luxation', 'blessure', 'douleur articulaire', 'mal de dos',
+      '扭伤', '挫伤', '摔伤', '关节痛', '走不了',
+      '拗柴', '撞親', '整親', '行唔到', '骨裂',
+      '골절', '뼈', '부러', '삠', '접질', '타박상', '관절', '요통', '걷기 힘',
+    ],
+  },
+  {
     symptom_code: 'minor_burn_injury',
     urgency_level: 'URGENT',
     is_red_flag: false,
@@ -513,8 +670,18 @@ export const OFFICIAL_TRIAGE_PROTOCOLS: readonly TriageProtocol[] = [
       'ko-KR': '피부과 · 외과',
       'fr-FR': 'Dermatologie / Petite chirurgie',
     },
-    protocol_id: 'MHLW-7119-022',
-    protocol_source: '厚生労働省・総務省消防庁『#7119 緊急度判定プロトコル』（軽度の熱傷・皮膚外傷）',
+    protocol_source: FDMA_PROTOCOL_OFFICIAL_SOURCE_JA,
+    guide_symptom_ref: '症候35「やけど（成人・小児）」・症候34「咬まれた・刺された（成人・小児）」・症候39「手足・顔面のけが（成人・小児）」',
+    phone_symptom_ref: '症候56「やけど（成人・小児）」・症候55「咬まれた・刺された（成人・小児）」・症候58「外傷および熱傷の応急処置（成人・小児）」',
+    phone_category: 'non-A',
+    symptom_classification: {
+      'ja-JP': '受診ガイド 症候34・35・39 / 電話相談 症候55・56・58「やけど・虫刺され・けが」',
+      'en-US': 'Guide #34/#35/#39 / Phone #55/#56/#58 "Minor Burn, Bite & Wound Care"',
+      'cmn-Hans-CN': '就诊指南 症候34・35・39 / 电话咨询 症候55・56・58“烫伤・叮咬・外伤”',
+      'yue-Hant-HK': '求診指南 症候34・35・39 / 電話諮詢 症候55・56・58「燙傷・咬傷・外傷」',
+      'ko-KR': '수진가이드 증후 34·35·39 / 전화상담 증후 55·56·58 「화상·물림·외상」',
+      'fr-FR': 'Guide n°34/35/39 / Tél. n°55/56/58 « Brûlure, piqûre & traumatisme léger »',
+    },
     label: {
       'ja-JP': '軽度のやけど・擦り傷・虫刺されの腫れ',
       'en-US': 'Minor Burn / Skin Injury / Insect Bite Swelling',
@@ -557,8 +724,18 @@ export const OFFICIAL_TRIAGE_PROTOCOLS: readonly TriageProtocol[] = [
       'ko-KR': '내과',
       'fr-FR': 'Médecine interne',
     },
-    protocol_id: 'MHLW-7119-101',
-    protocol_source: '厚生労働省・総務省消防庁『#7119 緊急度判定プロトコル』（成人の発熱・倦怠感）',
+    protocol_source: FDMA_PROTOCOL_OFFICIAL_SOURCE_JA,
+    guide_symptom_ref: '症候13「発熱（成人）」',
+    phone_symptom_ref: '症候14「発熱（成人）」',
+    phone_category: 'non-A',
+    symptom_classification: {
+      'ja-JP': '受診ガイド 症候13 / 電話相談 症候14「発熱（成人）」',
+      'en-US': 'Guide #13 / Phone #14 "Fever (Adult)"',
+      'cmn-Hans-CN': '就诊指南 症候13 / 电话咨询 症候14“发热（成人）”',
+      'yue-Hant-HK': '求診指南 症候13 / 電話諮詢 症候14「發燒（成人）」',
+      'ko-KR': '수진가이드 증후 13 / 전화상담 증후 14 「발열(성인)」',
+      'fr-FR': 'Guide n°13 / Tél. n°14 « Fièvre (Adulte) »',
+    },
     label: {
       'ja-JP': '発熱（37.5〜38.4℃）・だるさ',
       'en-US': 'Fever (37.5–38.4°C) / Fatigue',
@@ -597,8 +774,18 @@ export const OFFICIAL_TRIAGE_PROTOCOLS: readonly TriageProtocol[] = [
       'ko-KR': '이비인후과 · 내과',
       'fr-FR': 'ORL / Médecine interne',
     },
-    protocol_id: 'MHLW-7119-102',
-    protocol_source: '厚生労働省・総務省消防庁『#7119 緊急度判定プロトコル』（咽頭痛）',
+    protocol_source: FDMA_PROTOCOL_OFFICIAL_SOURCE_JA,
+    guide_symptom_ref: '症候15「のどが痛い（成人）」',
+    phone_symptom_ref: '症候16「のどが痛い（成人）」',
+    phone_category: 'non-A',
+    symptom_classification: {
+      'ja-JP': '受診ガイド 症候15 / 電話相談 症候16「のどが痛い（成人）」',
+      'en-US': 'Guide #15 / Phone #16 "Sore Throat (Adult)"',
+      'cmn-Hans-CN': '就诊指南 症候15 / 电话咨询 症候16“咽喉痛（成人）”',
+      'yue-Hant-HK': '求診指南 症候15 / 電話諮詢 症候16「喉嚨痛（成人）」',
+      'ko-KR': '수진가이드 증후 15 / 전화상담 증후 16 「인후통(성인)」',
+      'fr-FR': 'Guide n°15 / Tél. n°16 « Mal de gorge (Adulte) »',
+    },
     label: {
       'ja-JP': '喉の痛み・飲み込みにくさ',
       'en-US': 'Sore Throat / Pain Swallowing',
@@ -637,8 +824,18 @@ export const OFFICIAL_TRIAGE_PROTOCOLS: readonly TriageProtocol[] = [
       'ko-KR': '내과 · 호흡기내과',
       'fr-FR': 'Médecine interne / Pneumologie',
     },
-    protocol_id: 'MHLW-7119-103',
-    protocol_source: '厚生労働省・総務省消防庁『#7119 緊急度判定プロトコル』（咳・痰・鼻水）',
+    protocol_source: FDMA_PROTOCOL_OFFICIAL_SOURCE_JA,
+    guide_symptom_ref: '症候12「風邪をひいた（成人）」',
+    phone_symptom_ref: '症候13「風邪をひいた（成人）」',
+    phone_category: 'non-A',
+    symptom_classification: {
+      'ja-JP': '受診ガイド 症候12 / 電話相談 症候13「風邪をひいた（成人）」',
+      'en-US': 'Guide #12 / Phone #13 "Common Cold / Cough (Adult)"',
+      'cmn-Hans-CN': '就诊指南 症候12 / 电话咨询 症候13“感冒・咳嗽（成人）”',
+      'yue-Hant-HK': '求診指南 症候12 / 電話諮詢 症候13「傷風感冒・咳嗽（成人）」',
+      'ko-KR': '수진가이드 증후 12 / 전화상담 증후 13 「감기·기침(성인)」',
+      'fr-FR': 'Guide n°12 / Tél. n°13 « Rhume / Toux (Adulte) »',
+    },
     label: {
       'ja-JP': '咳・痰・鼻水',
       'en-US': 'Cough / Phlegm / Runny Nose',
@@ -677,8 +874,18 @@ export const OFFICIAL_TRIAGE_PROTOCOLS: readonly TriageProtocol[] = [
       'ko-KR': '피부과',
       'fr-FR': 'Dermatologie',
     },
-    protocol_id: 'MHLW-7119-104',
-    protocol_source: '厚生労働省・総務省消防庁『#7119 緊急度判定プロトコル』（発疹・皮膚のかゆみ・発赤）',
+    protocol_source: FDMA_PROTOCOL_OFFICIAL_SOURCE_JA,
+    guide_symptom_ref: '症候14「発疹（成人）」',
+    phone_symptom_ref: '症候15「発疹（成人）」・症候36「かゆみ（成人・小児）」',
+    phone_category: 'non-A',
+    symptom_classification: {
+      'ja-JP': '受診ガイド 症候14 / 電話相談 症候15「発疹（成人）」・症候36「かゆみ」',
+      'en-US': 'Guide #14 / Phone #15 "Rash (Adult)" · #36 "Itching"',
+      'cmn-Hans-CN': '就诊指南 症候14 / 电话咨询 症候15“皮疹”・症候36“瘙痒”',
+      'yue-Hant-HK': '求診指南 症候14 / 電話諮詢 症候15「出疹」・症候36「痕癢」',
+      'ko-KR': '수진가이드 증후 14 / 전화상담 증후 15 「발진」 · 증후 36 「가려움」',
+      'fr-FR': 'Guide n°14 / Tél. n°15 « Éruption » · n°36 « Démangeaisons »',
+    },
     label: {
       'ja-JP': '発疹・皮膚の赤み・かゆみ・湿疹',
       'en-US': 'Skin Rash / Redness / Itching',
@@ -717,8 +924,18 @@ export const OFFICIAL_TRIAGE_PROTOCOLS: readonly TriageProtocol[] = [
       'ko-KR': '내과 · 신경과',
       'fr-FR': 'Médecine interne / Neurologie',
     },
-    protocol_id: 'MHLW-7119-105',
-    protocol_source: '厚生労働省・総務省消防庁『#7119 緊急度判定プロトコル』（軽度〜中等度の頭痛）',
+    protocol_source: FDMA_PROTOCOL_OFFICIAL_SOURCE_JA,
+    guide_symptom_ref: '症候7「頭痛（成人）」',
+    phone_symptom_ref: '症候7「頭痛（成人）」',
+    phone_category: 'A',
+    symptom_classification: {
+      'ja-JP': '症候7「頭痛（成人）」（Aカテゴリ）',
+      'en-US': 'Symptom #7 "Headache (Adult)" (Category A)',
+      'cmn-Hans-CN': '症候7“头痛（成人）”（电话咨询 A类）',
+      'yue-Hant-HK': '症候7「頭痛（成人）」（電話諮詢 A類）',
+      'ko-KR': '증후 7 「두통(성인)」 (A카테고리)',
+      'fr-FR': 'Symptôme n°7 « Céphalée (Adulte) » (Catégorie A)',
+    },
     label: {
       'ja-JP': '頭痛・頭重感',
       'en-US': 'Mild-to-Moderate Headache',
@@ -757,8 +974,18 @@ export const OFFICIAL_TRIAGE_PROTOCOLS: readonly TriageProtocol[] = [
       'ko-KR': '내과 · 소화기내과',
       'fr-FR': 'Médecine interne / Gastro-entérologie',
     },
-    protocol_id: 'MHLW-7119-106',
-    protocol_source: '厚生労働省・総務省消防庁『#7119 緊急度判定プロトコル』（吐き気・嘔吐・下痢）',
+    protocol_source: FDMA_PROTOCOL_OFFICIAL_SOURCE_JA,
+    guide_symptom_ref: '症候19「吐き気・吐いた（成人）」・症候18「下痢（成人）」',
+    phone_symptom_ref: '症候20「吐き気・吐いた（成人）」・症候19「下痢（成人）」',
+    phone_category: 'non-A',
+    symptom_classification: {
+      'ja-JP': '受診ガイド 症候18・19 / 電話相談 症候19・20「下痢・吐き気・吐いた（成人）」',
+      'en-US': 'Guide #18/#19 / Phone #19/#20 "Nausea, Vomiting & Diarrhea (Adult)"',
+      'cmn-Hans-CN': '就诊指南 症候18・19 / 电话咨询 症候19・20“腹泻・恶心呕吐（成人）”',
+      'yue-Hant-HK': '求診指南 症候18・19 / 電話諮詢 症候19・20「肚痾・作嘔嘔吐（成人）」',
+      'ko-KR': '수진가이드 증후 18·19 / 전화상담 증후 19·20 「설사·구역질·구토(성인)」',
+      'fr-FR': 'Guide n°18/19 / Tél. n°19/20 « Diarrhée, Nausées & Vomissements (Adulte) »',
+    },
     label: {
       'ja-JP': '吐き気・嘔吐・下痢',
       'en-US': 'Nausea / Vomiting / Diarrhea',
@@ -782,6 +1009,56 @@ export const OFFICIAL_TRIAGE_PROTOCOLS: readonly TriageProtocol[] = [
       '恶心', '想吐', '腹泻', '拉肚子',
       '作嘔', '想嘔', '肚痾', '痾水',
       '구역질', '구토', '설사', '메스꺼움',
+    ],
+  },
+  {
+    symptom_code: 'eye_symptom',
+    urgency_level: 'STANDARD',
+    is_red_flag: false,
+    department_choice: 'ophthalmology',
+    recommended_department: {
+      'ja-JP': '眼科',
+      'en-US': 'Ophthalmology',
+      'cmn-Hans-CN': '眼科',
+      'yue-Hant-HK': '眼科',
+      'ko-KR': '안과',
+      'fr-FR': 'Ophtalmologie',
+    },
+    protocol_source: FDMA_PROTOCOL_OFFICIAL_SOURCE_JA,
+    guide_symptom_ref: '症候29「目が痛い（成人・小児）」・症候30「目が赤い（成人・小児）」',
+    phone_symptom_ref: '症候38「眼の症状（成人・小児）」',
+    phone_category: 'non-A',
+    symptom_classification: {
+      'ja-JP': '受診ガイド 症候29・30 / 電話相談 症候38「目の痛み・充血・見えにくさ」',
+      'en-US': 'Guide #29/#30 / Phone #38 "Eye Pain, Redness & Vision Symptoms"',
+      'cmn-Hans-CN': '就诊指南 症候29・30 / 电话咨询 症候38“眼痛・眼红・视力异常”',
+      'yue-Hant-HK': '求診指南 症候29・30 / 電話諮詢 症候38「眼痛・眼紅・視力問題」',
+      'ko-KR': '수진가이드 증후 29·30 / 전화상담 증후 38 「눈 통증 · 충혈 · 시력 이상」',
+      'fr-FR': 'Guide n°29/30 / Tél. n°38 « Douleur oculaire, rougeur & troubles visuels »',
+    },
+    label: {
+      'ja-JP': '目の痛み・充血・目やに・見えにくさ',
+      'en-US': 'Eye Pain / Red Eye / Blurred Vision',
+      'cmn-Hans-CN': '眼痛／眼红充血／视物模糊',
+      'yue-Hant-HK': '眼痛／眼紅／睇嘢模糊',
+      'ko-KR': '눈 통증 · 충혈 · 시야 흐림',
+      'fr-FR': 'Douleur oculaire / Œil rouge / Vision floue',
+    },
+    action_guide: {
+      'ja-JP': 'コンタクトレンズを使用中の場合は外し、目をこすらず早めに眼科をご受診ください（薬品が目に入った場合は直ちに流水で洗い流してください）。',
+      'en-US': 'Remove contact lenses if worn, avoid rubbing your eyes, and schedule an Ophthalmology visit promptly.',
+      'cmn-Hans-CN': '如有佩戴隐形眼镜请先摘下，切勿揉眼，并尽快预约眼科门诊检查。',
+      'yue-Hant-HK': '如有戴隱形眼鏡請先除低，千祈唔好捽眼，盡快預約眼科求診。',
+      'ko-KR': '콘택트렌즈 착용 시 즉시 제거하고 눈을 비비지 않은 채 안과 외래를 방문하세요.',
+      'fr-FR': 'Retirez vos lentilles de contact si vous en portez, ne frottez pas l’œil et consultez rapidement en ophtalmologie.',
+    },
+    keywords: [
+      '眼科', '目の痛み', '目が痛', '目が赤', '目がかゆ', '充血', '目やに', 'ものもらい', 'かすみ目', '視界', '視力',
+      'eye pain', 'red eye', 'blurry vision', 'stye', 'ophthalmolog',
+      'douleur oculaire', 'œil rouge', 'vision floue',
+      '眼痛', '眼红', '眼睛痛', '视线模糊',
+      '眼痛', '眼紅', '睇嘢矇',
+      '눈 통증', '눈이 아', '충혈', '안과',
     ],
   },
 ] as const;
@@ -813,8 +1090,6 @@ export function getQuickTagLabel(code: SymptomCode, locale: SupportedLocale): st
 // ============================================================================
 // Firestore (`triage_protocols`) クエリ ＆ 内蔵マスタ自動フォールバック
 // ============================================================================
-
-export type ProtocolDataSource = 'firestore' | 'local_master';
 
 export interface FirestoreDocSnapshotLike {
   exists: boolean;
@@ -866,7 +1141,8 @@ function isValidFirestoreProtocol(raw: Record<string, unknown> | undefined): raw
       raw.urgency_level === 'URGENT' ||
       raw.urgency_level === 'STANDARD') &&
     typeof raw.is_red_flag === 'boolean' &&
-    typeof raw.protocol_id === 'string' &&
+    typeof raw.guide_symptom_ref === 'string' &&
+    typeof raw.phone_symptom_ref === 'string' &&
     typeof raw.protocol_source === 'string' &&
     typeof raw.recommended_department === 'object' &&
     raw.recommended_department !== null &&
@@ -875,8 +1151,30 @@ function isValidFirestoreProtocol(raw: Record<string, unknown> | undefined): raw
   );
 }
 
+function normalizeFirestoreProtocol(
+  base: TriageProtocol,
+  raw: Record<string, unknown> & Partial<TriageProtocol>,
+): TriageProtocol {
+  const merged = {
+    ...base,
+    ...raw,
+  } as Record<string, unknown>;
+  delete merged.protocol_id;
+
+  const rawSource = typeof raw.protocol_source === 'string' ? raw.protocol_source : base.protocol_source;
+  const normalizedSource =
+    /厚生労働省|救急車利用マニュアル/.test(rawSource)
+      ? FDMA_PROTOCOL_OFFICIAL_SOURCE_JA
+      : rawSource;
+
+  return {
+    ...(merged as unknown as TriageProtocol),
+    protocol_source: normalizedSource,
+  };
+}
+
 /**
- * Firestore の `triage_protocols` コレクションから `symptom_code` で確定プロトコルを照会する。
+ * Firestore の `triage_protocols` コレクションから `symptom_code` で公式プロトコルを照会する。
  * 環境変数未設定・ローカル開発・タイムアウト・未登録コード時は自動的に内蔵マスタへフォールバックする。
  */
 export async function queryTriageProtocolsByCodes(
@@ -900,7 +1198,12 @@ export async function queryTriageProtocolsByCodes(
       if (fromReader.length > 0) {
         // Firestoreに一部コードが欠けていた場合も内蔵マスタで補完する
         const map = new Map(fromReader.map((p) => [p.symptom_code, p]));
-        const merged = targetCodes.map((code) => map.get(code) ?? PROTOCOL_BY_CODE[code]);
+        const merged = targetCodes.map((code) => {
+          const doc = map.get(code);
+          return doc
+            ? normalizeFirestoreProtocol(PROTOCOL_BY_CODE[code], doc as unknown as Record<string, unknown>)
+            : PROTOCOL_BY_CODE[code];
+        });
         return { protocols: merged, dataSource: 'firestore' };
       }
     } catch {
@@ -922,10 +1225,7 @@ export async function queryTriageProtocolsByCodes(
         snapshot.forEach((doc) => {
           const data = doc.data() as Record<string, unknown> | undefined;
           if (isValidFirestoreProtocol(data)) {
-            docs.push({
-              ...PROTOCOL_BY_CODE[data.symptom_code],
-              ...data,
-            });
+            docs.push(normalizeFirestoreProtocol(PROTOCOL_BY_CODE[data.symptom_code], data));
           }
         });
         if (docs.length > 0) {

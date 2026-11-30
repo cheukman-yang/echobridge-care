@@ -24,7 +24,7 @@ const PURPOSE_RULES: Record<CallPurpose, { suggestion: string[]; polish: string[
     suggestion: [
       '医療上の判断や助言を書かない。',
       '発話・聴覚障がいや電話への不安がある人にも使いやすい、簡潔で分かりやすい医療受付向けの丁寧な日本語にする。',
-      '現行の医療保険制度に合わせ、「従来の健康保険証」を持参する提案はしない。保険の確認には「マイナンバーカード」か「健康保険資格確認書」を使う。',
+      '保険の確認には「健康保険証（または資格確認書）」をご案内する。',
     ],
     polish: [
       '医療上の判断や助言を書かない。',
@@ -71,7 +71,7 @@ Strict rules:
 - Option 1: Affirmation/agreement, Option 2: Alternative schedule/request, Option 3: Clarifying question or "Please wait while I type".
 - Do NOT invent personal facts (name, DOB, symptoms, specific unmentioned times).
 - Keep numbers/times in "text" faithful to the Japanese conversation without inventing unsupported digits.
-- For medical insurance in Japan, refer to My Number Card (マイナンバーカード) or Health Insurance Eligibility Confirmation (健康保険資格確認書), never traditional paper insurance cards.
+- For medical insurance in Japan, refer to the Japanese health insurance card or eligibility certificate (健康保険証（または資格確認書）).
 - Do not provide medical diagnosis or medical advice.
 - ${DATA_RULE}`;
 }
@@ -119,7 +119,7 @@ const APPOINTMENT_INSTRUCTION = `あなたは、通話の記録から予定の�
 - location には、会話で決まった施設・店・駅・待ち合わせ場所の名前を、会話の表記のまま書く（例: 「ひまわり医院」「駅前の改札」）。話されていなければ null。
 - address には、会話で話された住所を、会話の表記のまま書く（例: 「本町2丁目3番4号」）。話されていなければ null。施設名から住所を調べたり補ったりしない。
 - 「2階の受付」「東口」のような、施設の中の場所や入口は details に書く。
-- details には持ち物や注意事項を会話のとおりに書く。「マイナンバーカードまたは健康保険資格確認書」のような選択肢はそのまま残す。なければ null。
+- details には持ち物や注意事項を会話のとおりに書く。「健康保険証（または資格確認書）」のような選択肢はそのまま残す。なければ null。
 - ${DATA_RULE}`;
 
 const SuggestionsSchema = z.object({
@@ -326,12 +326,12 @@ export function buildFallbackSuggestions(
         },
       ];
     }
-    if (purpose === 'medical' && (text.includes('マイナンバー') || text.includes('資格確認書') || text.includes('保険証'))) {
+    if (purpose === 'medical' && (text.includes('資格確認書') || text.includes('保険証'))) {
       return [
         {
-          text: '承知いたしました。マイナンバーカードを持参いたします。',
-          displayText: 'Understood. I will bring my My Number Card.',
-          tag: 'My Number',
+          text: '承知いたしました。健康保険証（または資格確認書）を持参いたします。',
+          displayText: 'Understood. I will bring my health insurance card (or eligibility certificate).',
+          tag: 'Insurance',
         },
         {
           text: 'パスポートや在留カードも持参した方がよろしいでしょうか？',
@@ -367,10 +367,10 @@ export function buildFallbackSuggestions(
   if (purpose !== 'medical') return GENERAL_FALLBACK;
   const text = utterance.trim();
 
-  if (text.includes('マイナンバー') || text.includes('資格確認書') || text.includes('保険証')) {
+  if (purpose === 'medical' && (text.includes('資格確認書') || text.includes('保険証'))) {
     return [
-      { text: '承知いたしました。マイナンバーカードを持参いたします。', tag: 'マイナ持参' },
-      { text: '資格確認書の方を持参いたします。', tag: '資格確認書持参' },
+      { text: '承知いたしました。健康保険証（または資格確認書）を持参いたします。', tag: '保険証持参' },
+      { text: 'パスポートと海外旅行保険証を持参いたします。', tag: '旅行保険' },
       { text: 'お薬手帳や紹介状なども持参した方がよろしいでしょうか？', tag: '持ち物確認' },
     ];
   }

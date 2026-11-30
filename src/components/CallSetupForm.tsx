@@ -235,8 +235,8 @@ export function CallSetupForm({
         </div>
         <p className="text-[13px] leading-relaxed text-ink-2 text-pretty">
           {isEn
-            ? 'Synthesized in polite Japanese via Google Cloud Text-to-Speech (or device Japanese TTS fallback).'
-            : 'Googleの合成音声（Cloud Text-to-Speech）で読み上げます。使えないときは、相手の端末の日本語の声で読みます。'}
+            ? 'Spoken in polite Japanese voice automatically (with device voice fallback).'
+            : '自動で丁寧な日本語の音声を読み上げます。使えないときは、相手の端末の日本語の声で読みます。'}
         </p>
       </fieldset>
 

@@ -623,7 +623,7 @@ export default function PatientApp() {
     (isMockMode || speechStatus === 'unavailable' || Boolean(bannerText) || voiceStopped || voiceUnavailable);
 
   return (
-    <div className="flex h-dvh flex-col bg-canvas">
+    <div className="eb-viewport-dock-screen flex flex-col bg-canvas">
       <AppHeader
         compactOnMobile={isInCall || isSandboxCallActive}
         status={

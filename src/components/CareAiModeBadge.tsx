@@ -10,6 +10,7 @@ import { cx } from './ui';
 
 interface CareAiModeBadgeProps {
   ai: AiMeta | null | undefined;
+  checking?: boolean;
   compact?: boolean;
   className?: string;
   languageOverride?: 'ja' | 'en';
@@ -22,13 +23,14 @@ interface CareAiModeBadgeProps {
  */
 export function CareAiModeBadge({
   ai,
+  checking = false,
   compact = false,
   className,
   languageOverride,
   localeOverride,
 }: CareAiModeBadgeProps) {
   const { userLocale } = useUserLanguage();
-  if (!ai) return null;
+  if (!ai && !checking) return null;
 
   const effectiveLocale: SupportedLocale =
     localeOverride ??
@@ -40,14 +42,32 @@ export function CareAiModeBadge({
         : userLocale
       : userLocale);
   const sharedCopy = getSharedUiCopy(effectiveLocale);
-  const isLiveGemini = ai.source === 'gemini' && !isMockAi(ai);
+
+  if (checking && !ai) {
+    return (
+      <span
+        data-testid="care-ai-mode-badge"
+        data-ai-source="checking"
+        className={cx(
+          'inline-flex items-center gap-1 rounded-full border border-line bg-subtle font-bold text-ink-2 whitespace-nowrap select-none',
+          compact ? 'px-2 py-0.5 text-[11px]' : 'px-2.5 py-1 text-[12px]',
+          className,
+        )}
+      >
+        <Sparkles className="size-3 shrink-0 text-voice animate-pulse" aria-hidden />
+        <span>{sharedCopy.aiChecking}</span>
+      </span>
+    );
+  }
+
+  const isLiveGemini = ai?.source === 'gemini' && !isMockAi(ai);
 
   return (
     <span
       data-testid="care-ai-mode-badge"
       data-ai-source={isLiveGemini ? 'gemini' : 'fallback'}
       className={cx(
-        'inline-flex items-center gap-1 rounded-full border font-bold whitespace-nowrap',
+        'inline-flex items-center gap-1 rounded-full border font-bold whitespace-nowrap select-none',
         compact ? 'px-2 py-0.5 text-[11px]' : 'px-2.5 py-1 text-[12px]',
         isLiveGemini
           ? 'border-voice/50 bg-voice-soft text-voice-strong'

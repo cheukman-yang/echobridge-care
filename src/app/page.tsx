@@ -1,13 +1,15 @@
 "use client";
 
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import Link from 'next/link';
 import {
   ArrowLeft,
   ArrowRight,
   Bot,
   CalendarClock,
-  CheckCircle2,
+  Check,
+  ChevronLeft,
+  ChevronRight,
   Clock,
   Compass,
   FileCheck2,
@@ -16,47 +18,58 @@ import {
   MapPin,
   Navigation,
   Phone,
+  Plus,
   ShieldCheck,
   Sparkles,
   Stethoscope,
   Wand2,
+  X,
 } from 'lucide-react';
 import { AppHeader, CallStatus } from '@/components/AppHeader';
-import { CareAiModeBadge } from '@/components/CareAiModeBadge';
 import { CustomPhrasesSection } from '@/components/CustomPhrases';
 import { DemoDataNotice } from '@/components/DemoDataNotice';
 import { FloatingGuideBadge } from '@/components/FloatingGuideBadge';
-import { HomeHistorySection } from '@/components/HomeHistorySection';
 import { LanguageSelector } from '@/components/LanguageSelector';
-import { SameDayVisitPanel } from '@/components/SameDayVisitPanel';
+import { OfficialProtocolLinks } from '@/components/OfficialProtocolLinks';
 import { SandboxCallView } from '@/components/SandboxCallView';
 import { Step0TriageView } from '@/components/Step0TriageView';
 import type { Step0ProceedPayload } from '@/components/Step0TriageView';
-import { Notice, actionCueClass, buttonClass, cx, spotlightCardClass } from '@/components/ui';
+import { ValidationToast, focusAndScrollToElement } from '@/components/ValidationToast';
+import { FieldBadge, Notice, actionCueClass, buttonClass, cx, spotlightCardClass } from '@/components/ui';
 import { useUserLanguage } from '@/contexts/UserLanguageContext';
+import { restoreIosViewportLayout } from '@/hooks/useVisualViewportHeight';
 import type { AiMeta } from '@/lib/aiMeta';
 import {
   DEFAULT_SPEECH_VOICE,
   MAX_PATIENT_TEXT_LENGTH,
   SPEECH_VOICES,
   buildGreeting,
+  stripRedundantCallOpeningApology,
 } from '@/lib/callProtocol';
 import type { SpeechVoice } from '@/lib/callProtocol';
 import { MAX_PARTNER_NAME_LENGTH } from '@/lib/callPurpose';
-import { stopCareSpeech } from '@/lib/careSpeech';
 import {
-  getSavedReservationsSnapshot,
-  getServerSavedReservationsSnapshot,
-  subscribeSavedReservations,
-} from '@/lib/careStorage';
+  isCareTtsMuted,
+  startOutgoingRingtone,
+  stopCareSpeech,
+  stopOutgoingRingtone,
+  unlockCareAudio,
+} from '@/lib/careSpeech';
 import { CONSULT_PATH, SANDBOX_CLINIC } from '@/lib/careTypes';
 import type {
   ClinicCandidate,
   ClinicSearchResult,
   DepartmentChoice,
 } from '@/lib/careTypes';
+import { localizeJapaneseDomesticAddressForLocale } from '@/lib/clinicRegion';
 import { commitPendingCustomPhrase } from '@/lib/customPhrases';
 import { requestDraftPolish } from '@/lib/draftPolish';
+import {
+  extractJapaneseMedicalClausesFromMultilingual,
+  hasNonJapaneseTextForHospitalSpeech,
+  normalizeSentencePunctuation,
+  sanitizePureJapaneseHospitalText,
+} from '@/lib/medicalTranslationFallback';
 import {
   getServerGuideLanguageSelectedSnapshot,
   hasGuideLanguageSelectedSnapshot,
@@ -64,12 +77,16 @@ import {
 } from '@/lib/guideStore';
 import { triggerHaptic } from '@/lib/haptics';
 import {
+  consumePendingHomeWizardJump,
   ensureHomeHubReset,
   getHomeResetSnapshot,
+  getHomeWizardJumpSnapshot,
   getServerHomeResetSnapshot,
+  getServerHomeWizardJumpSnapshot,
   requestConsultReset,
   setTrackedHomeMode,
   subscribeHomeReset,
+  subscribeHomeWizardJump,
 } from '@/lib/homeReset';
 import {
   CARE_EXAMPLES,
@@ -80,14 +97,38 @@ import {
   getDepartmentLabel,
   getPhase1Copy,
   getVoiceLabel,
+  inferDepartmentChoiceFromSymptoms,
 } from '@/lib/i18n';
 import {
   getGuideCoachCopy,
   getHubCopy6,
+  getSharedUiCopy,
   getWizardUiCopy,
 } from '@/lib/multilingual6Copy';
-import { WEEKDAY_CODES, buildSlotLabelForTimeFilter } from '@/lib/placesService';
-import type { SmartPlacesResponse, TimeFilterMode, WeekdayCode } from '@/lib/placesService';
+import {
+  WEEKDAY_CODES,
+  WEEKDAY_TIME_BANDS,
+  buildRollingDateDisplay,
+  buildRollingDateSlotLabel,
+  buildSlotLabelForTimeFilter,
+  buildTodayTimeBandLabel,
+  buildWeekdayTimeBandLabel,
+  dedupeProximityText,
+  formatAddressFloorForLocale,
+  getWeekdayTimeBandLabels,
+  localizePreferredSlot,
+  translateWeekdaySlotToJapanese,
+} from '@/lib/placesService';
+import type {
+  SmartPlacesResponse,
+  TimeFilterMode,
+  WeekdayCode,
+  WeekdayTimeBand,
+} from '@/lib/placesService';
+import {
+  addPreferredSlot,
+  removePreferredSlotAt,
+} from '@/lib/preferredSlots';
 import type { TriageEvaluationResult } from '@/lib/triage/types';
 
 type HomeMode = 'hub' | 'wizard';
@@ -131,10 +172,11 @@ export default function EchoBridgeCareHomePage() {
 
 function EchoBridgeCareHomeContent() {
   const { userLanguage, userLocale } = useUserLanguage();
-  const isEn = userLanguage === 'en';
+  const isNonJa = userLocale !== 'ja-JP';
   const phase1Copy = getPhase1Copy(userLocale);
   const hubCopy = getHubCopy6(userLocale);
   const guideCopy = getGuideCoachCopy(userLocale);
+  const sharedCopy = getSharedUiCopy(userLocale);
   const wizardCopy = getWizardUiCopy(userLocale);
 
   const guideLanguageSelected = useSyncExternalStore(
@@ -142,24 +184,28 @@ function EchoBridgeCareHomeContent() {
     hasGuideLanguageSelectedSnapshot,
     getServerGuideLanguageSelectedSnapshot,
   );
-
-  const savedReservations = useSyncExternalStore(
-    subscribeSavedReservations,
-    getSavedReservationsSnapshot,
-    getServerSavedReservationsSnapshot,
+  const wizardJumpGeneration = useSyncExternalStore(
+    subscribeHomeWizardJump,
+    getHomeWizardJumpSnapshot,
+    getServerHomeWizardJumpSnapshot,
   );
-  const latestReservation = savedReservations[0] ?? null;
 
   const [mode, setMode] = useState<HomeMode>('hub');
-  const [wizardStep, setWizardStep] = useState<WizardStep>(1);
-  const [step5AutoExpand, setStep5AutoExpand] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return false;
-    return new URLSearchParams(window.location.search).get('step5') === '1';
-  });
+  const [wizardStep, setWizardStep] = useState<WizardStep>(0);
+  const [sandboxPhase, setSandboxPhase] = useState<'in_call' | 'summarizing' | 'completed'>('in_call');
+  const hasMountedViewportRef = useRef(false);
 
   useEffect(() => {
     setTrackedHomeMode(mode);
   }, [mode]);
+
+  useEffect(() => {
+    if (!hasMountedViewportRef.current) {
+      hasMountedViewportRef.current = true;
+      return;
+    }
+    restoreIosViewportLayout();
+  }, [mode, wizardStep]);
 
   // Step 0 Grounded Triage state
   const [activeTriageResult, setActiveTriageResult] = useState<TriageEvaluationResult | null>(null);
@@ -168,29 +214,53 @@ function EchoBridgeCareHomeContent() {
   const [symptoms, setSymptoms] = useState('');
   const [isPolishingSymptoms, setIsPolishingSymptoms] = useState(false);
   const [preferredDepartment, setPreferredDepartment] = useState<DepartmentChoice>('ai_auto');
-  const [smartTimeFilter, setSmartTimeFilter] = useState<TimeFilterMode>('earliest');
-  const [smartWeekday, setSmartWeekday] = useState<WeekdayCode>('mon');
+  const [hasManuallyPickedDept, setHasManuallyPickedDept] = useState(false);
+  const [smartTimeFilter, setSmartTimeFilter] = useState<TimeFilterMode | null>(null);
+  const [smartWeekday, setSmartWeekday] = useState<WeekdayCode | null>(null);
+  const [smartWeekdayTimeBand, setSmartWeekdayTimeBand] = useState<WeekdayTimeBand>('am');
+  const [smartTodayTimeBand, setSmartTodayTimeBand] = useState<WeekdayTimeBand>('am');
+  const [rollingDayOffset, setRollingDayOffset] = useState(0);
+  const [rollingTimeBand, setRollingTimeBand] = useState<'am' | 'pm'>('am');
   const [preferredSlots, setPreferredSlots] = useState<[string, string, string]>(['', '', '']);
   const [area, setArea] = useState('');
   const [originLocation, setOriginLocation] = useState('');
   const [usingGpsLocation, setUsingGpsLocation] = useState(false);
   const [gpsStatus, setGpsStatus] = useState<string | null>(null);
   const [isLocating, setIsLocating] = useState(false);
+  const [step1Errors, setStep1Errors] = useState<{
+    area?: boolean;
+    weekday?: boolean;
+    slot1?: boolean;
+    symptoms?: boolean;
+  }>({});
+  const [validationToast, setValidationToast] = useState<string | null>(null);
   const [lastAiMeta, setLastAiMeta] = useState<AiMeta | null>(null);
 
   // Step 2 Smart Places state
   const [isSearchingClinics, setIsSearchingClinics] = useState(false);
   const [searchResult, setSearchResult] = useState<ClinicSearchResult | null>(null);
   const [selectedClinic, setSelectedClinic] = useState<ClinicCandidate>(SANDBOX_CLINIC);
+  const [hasSelectedClinic, setHasSelectedClinic] = useState(false);
   const [placesSource, setPlacesSource] = useState<'google_places' | 'mock_fallback' | null>(null);
 
   // Step 3 state
   const [partnerName, setPartnerName] = useState('');
   const [intent, setIntent] = useState('');
+  const [hasManuallyEditedIntent, setHasManuallyEditedIntent] = useState(false);
+  const lastAutoPartnerNameRef = useRef('');
+  const [step3Errors, setStep3Errors] = useState<{
+    partnerName?: boolean;
+    intent?: boolean;
+  }>({});
   const [isPolishingIntent, setIsPolishingIntent] = useState(false);
   const [voice, setVoice] = useState<SpeechVoice>(DEFAULT_SPEECH_VOICE);
 
   const slotPresets = wizardCopy.slotPresets;
+  const weekdayTimeBandLabels = getWeekdayTimeBandLabels(userLocale);
+  const isEarliestLocked = smartTimeFilter === 'earliest';
+  const earliestSlotLabel = buildSlotLabelForTimeFilter(userLocale, 'earliest');
+  const hasEmptyPreferredSlot = preferredSlots.some((s) => !s.trim());
+  const filledSlotCount = preferredSlots.filter((s) => s.trim().length > 0).length;
 
   const updateSlot = (index: 0 | 1 | 2, value: string) => {
     setPreferredSlots((prev) => {
@@ -198,22 +268,61 @@ function EchoBridgeCareHomeContent() {
       next[index] = value;
       return next;
     });
+    if (index === 0) {
+      if (isEarliestLocked && value.trim() !== earliestSlotLabel) {
+        setSmartTimeFilter(null);
+      }
+      if (value.trim()) {
+        setStep1Errors((prev) => (prev.slot1 ? { ...prev, slot1: false } : prev));
+        setValidationToast(null);
+      }
+    }
   };
 
-  /** Step 1 の統合日時セクションで「⚡ 最短 / 📅 今日中 / 🗓️ 曜日指定」を選んだとき第1希望にも自動反映 */
+  /** Step 1 の統合日時セクションで「最短 / 今日中 / 曜日指定」を選んだとき */
   const handleSelectStep1Timing = (
     nextMode: TimeFilterMode,
-    nextWeekday: WeekdayCode = smartWeekday,
+    nextWeekday?: WeekdayCode | null,
   ) => {
     triggerHaptic('tap');
+    setValidationToast(null);
+
+    if (nextMode === 'earliest') {
+      if (smartTimeFilter === 'earliest') {
+        setSmartTimeFilter(null);
+        setPreferredSlots(['', '', '']);
+      } else {
+        setSmartTimeFilter('earliest');
+        setStep1Errors((prev) => ({ ...prev, weekday: false, slot1: false }));
+        setPreferredSlots([earliestSlotLabel, '', '']);
+      }
+      return;
+    }
+
+    const wasEarliest = smartTimeFilter === 'earliest';
     setSmartTimeFilter(nextMode);
-    setSmartWeekday(nextWeekday);
-    const label = buildSlotLabelForTimeFilter(userLocale, nextMode, nextWeekday);
-    updateSlot(0, label);
+
+    if (nextMode === 'today') {
+      setStep1Errors((prev) => ({ ...prev, weekday: false }));
+      if (wasEarliest) {
+        setPreferredSlots(['', '', '']);
+      }
+      return;
+    }
+
+    const resolvedWeekday = nextWeekday !== undefined ? nextWeekday : smartWeekday;
+    setSmartWeekday(resolvedWeekday ?? null);
+    if (resolvedWeekday) {
+      setStep1Errors((prev) => ({ ...prev, weekday: false }));
+    }
+    if (wasEarliest) {
+      setPreferredSlots(['', '', '']);
+    }
   };
 
   const handleFillStep1Example = () => {
     triggerHaptic('tap');
+    setSmartTimeFilter(null);
     if (userLocale === 'ja-JP' || userLocale === 'en-US') {
       const example = CARE_EXAMPLES[userLanguage];
       setSymptoms(example.clinicSymptoms);
@@ -239,6 +348,8 @@ function EchoBridgeCareHomeContent() {
     }
     setUsingGpsLocation(false);
     setGpsStatus(null);
+    setStep1Errors({});
+    setValidationToast(null);
   };
 
   const handlePolishStep1Symptoms = async () => {
@@ -266,7 +377,6 @@ function EchoBridgeCareHomeContent() {
   const handleUseCurrentLocation = () => {
     triggerHaptic('tap');
     if (typeof navigator === 'undefined' || !navigator.geolocation) {
-      setArea((prev) => prev || wizardCopy.gpsUnavailableFallbackArea);
       setUsingGpsLocation(false);
       setGpsStatus(wizardCopy.gpsUnavailableMsg);
       return;
@@ -282,6 +392,8 @@ function EchoBridgeCareHomeContent() {
         setArea(wizardCopy.gpsCoordLabel(lat, lng));
         setUsingGpsLocation(true);
         setOriginLocation('');
+        setStep1Errors((prev) => (prev.area ? { ...prev, area: false } : prev));
+        setValidationToast(null);
         setGpsStatus(wizardCopy.gpsAppliedMsg);
       },
       () => {
@@ -297,7 +409,7 @@ function EchoBridgeCareHomeContent() {
     if (clinic.isSandbox && userLocale !== 'ja-JP' && userLocale !== 'en-US') {
       return wizardCopy.sandboxName;
     }
-    return isEn && clinic.nameEn ? clinic.nameEn : clinic.name;
+    return isNonJa && clinic.nameEn ? clinic.nameEn : clinic.name;
   };
 
   const applyClinicSelectionToStep3 = (
@@ -306,7 +418,12 @@ function EchoBridgeCareHomeContent() {
   ) => {
     triggerHaptic('step');
     setSelectedClinic(clinic);
-    setPartnerName(resolveDisplayClinicName(clinic));
+    setHasSelectedClinic(true);
+    setValidationToast(null);
+    const displayClinic = resolveDisplayClinicName(clinic);
+    lastAutoPartnerNameRef.current = displayClinic;
+    setPartnerName(displayClinic);
+    setHasManuallyEditedIntent(false);
 
     const generatedIntent = buildWizardOpeningMessage({
       symptoms,
@@ -317,32 +434,53 @@ function EchoBridgeCareHomeContent() {
       locale: userLocale,
     });
     setIntent(generatedIntent);
+    setStep3Errors({});
     setWizardStep(3);
   };
 
   const handleStep1Next = async () => {
+    const missingArea = !area.trim();
+    const missingWeekday = smartTimeFilter === 'weekday' && !smartWeekday;
+    const missingSlot1 = !preferredSlots[0].trim();
+    const missingSymptoms = !symptoms.trim();
+    if (missingArea || missingWeekday || missingSlot1 || missingSymptoms) {
+      triggerHaptic('alert');
+      setStep1Errors({
+        area: missingArea,
+        weekday: missingWeekday,
+        slot1: missingSlot1,
+        symptoms: missingSymptoms,
+      });
+
+      const missingFieldLabels: string[] = [];
+      if (missingArea) missingFieldLabels.push(sharedCopy.requiredFieldNames.area);
+      if (missingWeekday) {
+        missingFieldLabels.push(sharedCopy.requiredFieldNames.weekday);
+      } else if (missingSlot1) {
+        missingFieldLabels.push(sharedCopy.requiredFieldNames.preferredSlot1);
+      }
+      if (missingSymptoms) missingFieldLabels.push(sharedCopy.requiredFieldNames.symptoms);
+
+      setValidationToast(sharedCopy.missingRequiredToast(missingFieldLabels));
+
+      const targetEl = missingArea
+        ? document.getElementById('wizard-area')
+        : missingWeekday
+          ? (document.querySelector('[data-testid="weekday-chip-mon"]') as HTMLElement | null)
+          : missingSlot1
+            ? document.getElementById('wizard-preferred-slot-0')
+            : document.getElementById('wizard-symptoms');
+      focusAndScrollToElement(targetEl);
+      return;
+    }
+
+    setStep1Errors({});
+    setValidationToast(null);
     triggerHaptic('step');
     setIsSearchingClinics(true);
-    const defaultSymptoms =
-      userLocale === 'ja-JP' || userLocale === 'en-US'
-        ? CARE_EXAMPLES[userLanguage].clinicSymptoms
-        : CARE_EXAMPLES_5[userLocale].symptoms;
-    const effectiveSymptoms = symptoms.trim() || defaultSymptoms;
+    const effectiveSymptoms = symptoms.trim();
 
-    // 希望枠がすべて空欄の場合は、選択中のタイミング（最短/今日中/曜日指定）を第1希望として自動引き継ぎ
-    const autoTimingSlot = buildSlotLabelForTimeFilter(
-      userLocale,
-      smartTimeFilter,
-      smartWeekday,
-    );
-    const hasAnySlot = preferredSlots.some((s) => s.trim().length > 0);
-    const effectiveSlotsTuple: [string, string, string] = hasAnySlot
-      ? preferredSlots
-      : [autoTimingSlot, '', ''];
-    if (!hasAnySlot) {
-      setPreferredSlots(effectiveSlotsTuple);
-    }
-    const cleanedSlots = effectiveSlotsTuple.map((s) => s.trim()).filter(Boolean);
+    const cleanedSlots = preferredSlots.map((s) => s.trim()).filter(Boolean);
 
     let resolved: ClinicSearchResult;
     try {
@@ -366,7 +504,9 @@ function EchoBridgeCareHomeContent() {
       resolved = candidate as ClinicSearchResult;
     } catch {
       const deptChoice: DepartmentChoice =
-        preferredDepartment === 'ai_auto' ? 'internal' : preferredDepartment;
+        preferredDepartment === 'ai_auto'
+          ? inferDepartmentChoiceFromSymptoms(effectiveSymptoms) ?? 'internal'
+          : preferredDepartment;
       const deptLabel = getDepartmentLabel(deptChoice, userLanguage, userLocale);
       resolved = {
         organizedSymptoms: effectiveSymptoms,
@@ -379,7 +519,11 @@ function EchoBridgeCareHomeContent() {
         suggestedIntent: buildWizardOpeningMessage({
           symptoms: effectiveSymptoms,
           department: preferredDepartment,
-          preferredSlots: effectiveSlotsTuple,
+          preferredSlots: [
+            preferredSlots[0].trim(),
+            preferredSlots[1].trim(),
+            preferredSlots[2].trim(),
+          ],
           lang: userLanguage,
           locale: userLocale,
         }),
@@ -389,6 +533,7 @@ function EchoBridgeCareHomeContent() {
     }
 
     // Step 1 で選んだ受診希望タイミング（最短 / 今日中 / 曜日指定）と希望エリアで /api/places のスマート病院絞り込みを統合適用
+    let resolvedPlacesSource: 'google_places' | 'mock_fallback' = 'mock_fallback';
     try {
       const deptText =
         preferredDepartment !== 'ai_auto'
@@ -404,16 +549,22 @@ function EchoBridgeCareHomeContent() {
           departmentChoice: preferredDepartment,
           area: area.trim(),
           userLocale,
-          timeFilter: smartTimeFilter,
-          weekday: smartWeekday,
+          timeFilter: smartTimeFilter ?? undefined,
+          weekday: smartWeekday ?? undefined,
+          timeBand:
+            smartTimeFilter === 'weekday'
+              ? smartWeekdayTimeBand
+              : smartTimeFilter === 'today'
+                ? smartTodayTimeBand
+                : undefined,
+          preferredSlots: cleanedSlots,
         }),
       });
       if (placesRes.ok) {
         const placesData = (await placesRes.json()) as Partial<SmartPlacesResponse>;
         if (Array.isArray(placesData.places) && placesData.places.length > 0) {
-          setPlacesSource(
-            placesData.source === 'google_places' ? 'google_places' : 'mock_fallback',
-          );
+          resolvedPlacesSource =
+            placesData.source === 'google_places' ? 'google_places' : 'mock_fallback';
           resolved = {
             ...resolved,
             clinics: placesData.places,
@@ -426,9 +577,11 @@ function EchoBridgeCareHomeContent() {
       setIsSearchingClinics(false);
     }
 
+    setPlacesSource(resolvedPlacesSource);
     setLastAiMeta(resolved.ai);
     setSearchResult(resolved);
-    setSelectedClinic(SANDBOX_CLINIC);
+    setSelectedClinic(resolved.clinics[0] ?? SANDBOX_CLINIC);
+    setHasSelectedClinic(false);
     setWizardStep(2);
   };
 
@@ -437,19 +590,16 @@ function EchoBridgeCareHomeContent() {
     triggerHaptic('step');
     setActiveTriageResult(payload.triage);
     setSymptoms(payload.symptomsText);
-    setPreferredDepartment(payload.triage.department_choice);
+    const inheritedDept =
+      payload.triage.department_choice && payload.triage.department_choice !== 'ai_auto'
+        ? payload.triage.department_choice
+        : inferDepartmentChoiceFromSymptoms(
+            `${payload.triage.recommended_department_ja} ${payload.symptomsText}`,
+          ) ?? 'ai_auto';
+    setPreferredDepartment(inheritedDept);
+    setHasManuallyPickedDept(false);
     setLastAiMeta(payload.triage.ai);
-
-    // まだ希望日時が未入力の場合は「⚡ 最短」ラベルを第1希望として初期セット（Step 1 で変更可能）
-    if (!preferredSlots.some((s) => s.trim().length > 0)) {
-      const defaultEarliest = buildSlotLabelForTimeFilter(
-        userLocale,
-        smartTimeFilter,
-        smartWeekday,
-      );
-      setPreferredSlots([defaultEarliest, '', '']);
-    }
-
+    setStep1Errors((prev) => (prev.symptoms ? { ...prev, symptoms: false } : prev));
     setWizardStep(1);
   };
 
@@ -467,6 +617,7 @@ function EchoBridgeCareHomeContent() {
         ? CARE_EXAMPLES[userLanguage].preferredSlots
         : [slotPresets[1], slotPresets[2], slotPresets[4]];
 
+    setHasManuallyEditedIntent(false);
     setIntent(
       buildWizardOpeningMessage({
         symptoms: symptoms.trim() || defaultSymptoms,
@@ -476,10 +627,103 @@ function EchoBridgeCareHomeContent() {
         locale: userLocale,
       }),
     );
+    setStep3Errors({});
+    setValidationToast(null);
   };
 
+  // 利用ガイドモーダル等からの「Step 0 / Step 1-2 / Step 3-4」直接ジャンプ（同一画面＆/consultからの遷移）
+  useEffect(() => {
+    let targetStep = consumePendingHomeWizardJump();
+    if (targetStep === null && typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      const rawStep = params.get('step');
+      if (rawStep === '0' || rawStep === '1' || rawStep === '3') {
+        targetStep = Number(rawStep) as 0 | 1 | 3;
+      }
+      if (params.has('step')) {
+        params.delete('step');
+        const nextQuery = params.toString();
+        const cleanUrl = `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ''}${window.location.hash}`;
+        window.history.replaceState(window.history.state, '', cleanUrl);
+      }
+    }
+    if (targetStep === null) return;
+    setValidationToast(null);
+    setMode('wizard');
+    setWizardStep(targetStep);
+    if (targetStep === 3) {
+      if (!partnerName.trim()) {
+        const displayClinic = resolveDisplayClinicName(selectedClinic);
+        lastAutoPartnerNameRef.current = displayClinic;
+        setPartnerName(displayClinic);
+      }
+      if (!intent.trim()) {
+        const generated = buildWizardOpeningMessage({
+          symptoms,
+          department: preferredDepartment,
+          preferredSlots,
+          suggestedIntent: searchResult?.suggestedIntent,
+          lang: userLanguage,
+          locale: userLocale,
+        });
+        setHasManuallyEditedIntent(false);
+        setIntent(generated);
+      }
+    }
+    if (typeof window !== 'undefined') {
+      window.scrollTo?.({ top: 0, behavior: 'smooth' });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [wizardJumpGeneration]);
+
+  // Step 3 表示中にヘッダーで言語切替された場合、Step 0 の手入力症状自体は上書きせず、
+  // Step 3 の相手表示名と Opening Message（自動生成時）のみ切替先言語へクリーンに再生成する。
+  useEffect(() => {
+    if (mode !== 'wizard' || wizardStep !== 3) return;
+    const localizedPartner =
+      selectedClinic.isSandbox && userLocale !== 'ja-JP' && userLocale !== 'en-US'
+        ? wizardCopy.sandboxName
+        : isNonJa && selectedClinic.nameEn
+          ? selectedClinic.nameEn
+          : selectedClinic.name;
+    if (!partnerName.trim() || partnerName === lastAutoPartnerNameRef.current) {
+      lastAutoPartnerNameRef.current = localizedPartner;
+      setPartnerName(localizedPartner);
+    }
+    if (!hasManuallyEditedIntent) {
+      const regenerated = buildWizardOpeningMessage({
+        symptoms,
+        department: preferredDepartment,
+        preferredSlots,
+        suggestedIntent: searchResult?.suggestedIntent,
+        lang: userLanguage,
+        locale: userLocale,
+      });
+      if (regenerated && regenerated !== intent) {
+        setIntent(regenerated);
+      }
+    }
+  }, [
+    mode,
+    wizardStep,
+    userLocale,
+    userLanguage,
+    isNonJa,
+    wizardCopy.sandboxName,
+    selectedClinic,
+    symptoms,
+    preferredDepartment,
+    preferredSlots,
+    searchResult?.suggestedIntent,
+    hasManuallyEditedIntent,
+    partnerName,
+    intent,
+  ]);
+
   const handleWizardBack = () => {
+    setValidationToast(null);
     if (wizardStep === 4) {
+      stopOutgoingRingtone();
       stopCareSpeech();
       setWizardStep(3);
       return;
@@ -492,7 +736,7 @@ function EchoBridgeCareHomeContent() {
       setWizardStep(1);
       return;
     }
-    if (wizardStep === 1 && activeTriageResult) {
+    if (wizardStep === 1) {
       setWizardStep(0);
       return;
     }
@@ -500,57 +744,73 @@ function EchoBridgeCareHomeContent() {
   };
 
   const handleExitWizardToHub = () => {
+    stopOutgoingRingtone();
     stopCareSpeech();
+    setValidationToast(null);
+    setHasManuallyEditedIntent(false);
     setMode('hub');
-    setWizardStep(1);
+    setWizardStep(0);
   };
 
-  const handleOpenStep5Simulation = () => {
-    stopCareSpeech();
-    setStep5AutoExpand(true);
-    setMode('hub');
-    setWizardStep(1);
-  };
-
-  // 病院受付へ読み上げる日本語グリーティング（医療通話の性質上ここは常に日本語 ja-JP・重複付与なし）
+  // 病院受付へ読み上げる日本語グリーティング（医療通話の性質上ここは常に日本語 ja-JP・重複付与・冗長前置き・英語混入・二重句点なし）
   const japaneseGreetingPreview = (() => {
-    const trimmed = intent.trim();
+    const trimmed = stripRedundantCallOpeningApology(intent);
     if (!trimmed) return null;
-    if (userLocale === 'ja-JP' || hasKanaCharacters(trimmed)) {
-      return buildGreeting(trimmed, 'medical');
+    if (
+      userLocale === 'ja-JP' &&
+      hasKanaCharacters(trimmed) &&
+      !hasNonJapaneseTextForHospitalSpeech(trimmed)
+    ) {
+      return normalizeSentencePunctuation(buildGreeting(trimmed, 'medical'), 'ja-JP');
     }
+
+    const triageMemoJa = activeTriageResult?.objective_symptom_memo_ja?.trim() ?? '';
+    const organizedSymptomsJa = searchResult?.organizedSymptoms?.trim() ?? '';
+    const extractedFromSymptoms = extractJapaneseMedicalClausesFromMultilingual(symptoms);
+    const extractedFromIntent = extractJapaneseMedicalClausesFromMultilingual(trimmed);
+
+    const pickCleanJa = (candidate: string): string =>
+      candidate && hasKanaCharacters(candidate) && !hasNonJapaneseTextForHospitalSpeech(candidate)
+        ? sanitizePureJapaneseHospitalText(candidate, '')
+        : '';
+
     const jaSymptomSummary =
-      activeTriageResult?.objective_symptom_memo_ja ||
-      searchResult?.organizedSymptoms ||
-      '発熱と症状の相談';
-    const jaPresets = getWizardUiCopy('ja-JP').slotPresets;
-    const currentFilterLabelUser = buildSlotLabelForTimeFilter(
-      userLocale,
-      smartTimeFilter,
-      smartWeekday,
-    );
+      pickCleanJa(triageMemoJa) ||
+      pickCleanJa(organizedSymptomsJa) ||
+      pickCleanJa(extractedFromSymptoms) ||
+      pickCleanJa(extractedFromIntent) ||
+      sanitizePureJapaneseHospitalText(symptoms || trimmed, '発熱と症状の相談');
+
+    const effectiveWeekday = smartWeekday ?? 'mon';
+    const activeTimingForGreeting: TimeFilterMode = smartTimeFilter ?? 'earliest';
+    const activeBandForGreeting =
+      smartTimeFilter === 'weekday'
+        ? smartWeekdayTimeBand
+        : smartTimeFilter === 'today'
+          ? smartTodayTimeBand
+          : undefined;
     const currentFilterLabelJa = buildSlotLabelForTimeFilter(
       'ja-JP',
-      smartTimeFilter,
-      smartWeekday,
+      activeTimingForGreeting,
+      effectiveWeekday,
+      activeBandForGreeting,
     );
-    const mappedJaSlots = preferredSlots
-      .map((rawSlot) => {
-        const s = rawSlot.trim();
-        if (!s) return '';
-        if (hasKanaCharacters(s)) return s;
-        if (s === currentFilterLabelUser) return currentFilterLabelJa;
-        const presetIdx = wizardCopy.slotPresets.findIndex((p) => p === s);
-        if (presetIdx >= 0) return jaPresets[presetIdx] ?? currentFilterLabelJa;
-        if (/earliest|au plus tôt|最早|가장 빠른/i.test(s)) {
-          return buildSlotLabelForTimeFilter('ja-JP', 'earliest', smartWeekday);
-        }
-        if (/within today|today\b|今天之内|今日之內|오늘 중|aujourd’hui|aujourd'hui/i.test(s) && !/am|pm|上午|下午|朝早|下晝|오전|오후|matin|après-midi/i.test(s)) {
-          return buildSlotLabelForTimeFilter('ja-JP', 'today', smartWeekday);
-        }
-        return currentFilterLabelJa;
-      })
-      .filter(Boolean);
+    const mappedJaSlots = Array.from(
+      new Set(
+        preferredSlots
+          .map((rawSlot) => {
+            const s = rawSlot.trim();
+            if (!s) return '';
+            const localizedJa = localizePreferredSlot(s, 'ja-JP');
+            if (localizedJa && !hasNonJapaneseTextForHospitalSpeech(localizedJa)) {
+              return localizedJa;
+            }
+            const weekdayJa = translateWeekdaySlotToJapanese(s, userLocale);
+            return weekdayJa || '';
+          })
+          .filter(Boolean),
+      ),
+    );
 
     const effectiveJaSlots: [string, string, string] = [
       mappedJaSlots[0] ?? currentFilterLabelJa,
@@ -565,7 +825,8 @@ function EchoBridgeCareHomeContent() {
       lang: 'ja',
       locale: 'ja-JP',
     });
-    return buildGreeting(jaMessage, 'medical');
+    const cleanJaBody = sanitizePureJapaneseHospitalText(jaMessage, jaSymptomSummary);
+    return normalizeSentencePunctuation(buildGreeting(cleanJaBody, 'medical'), 'ja-JP');
   })();
 
   const resolvedDepartmentLabel =
@@ -585,18 +846,75 @@ function EchoBridgeCareHomeContent() {
         departmentLabel: resolvedDepartmentLabel,
         preferredSlots,
       });
-      if (polishedText) setIntent(polishedText);
+      if (polishedText) {
+        setHasManuallyEditedIntent(true);
+        setIntent(polishedText);
+      }
     } finally {
       setIsPolishingIntent(false);
     }
   };
 
+  const isStep1Valid =
+    Boolean(area.trim()) &&
+    Boolean(symptoms.trim()) &&
+    Boolean(preferredSlots[0].trim()) &&
+    (smartTimeFilter !== 'weekday' || Boolean(smartWeekday));
+  const isStep3Valid = Boolean(partnerName.trim()) && Boolean(intent.trim());
+
+  const handleStartStep4Call = () => {
+    const missingPartner = !partnerName.trim();
+    const missingIntent = !intent.trim();
+    if (missingPartner || missingIntent) {
+      triggerHaptic('alert');
+      setStep3Errors({ partnerName: missingPartner, intent: missingIntent });
+      const missingStep3: string[] = [];
+      if (missingPartner) missingStep3.push(sharedCopy.requiredFieldNames.partnerName);
+      if (missingIntent) missingStep3.push(sharedCopy.requiredFieldNames.openingMessage);
+      setValidationToast(sharedCopy.missingRequiredToast(missingStep3));
+      const targetEl = missingPartner
+        ? document.getElementById('wizard-partner-name')
+        : document.getElementById('wizard-intent');
+      focusAndScrollToElement(targetEl);
+      return;
+    }
+    setStep3Errors({});
+    setValidationToast(null);
+    unlockCareAudio();
+    if (process.env.NODE_ENV !== 'test' && !isCareTtsMuted()) {
+      startOutgoingRingtone();
+    }
+    triggerHaptic('step');
+    commitPendingCustomPhrase(userLanguage, userLocale);
+    setSandboxPhase('in_call');
+    setWizardStep(4);
+  };
+
+  const isCallDockActive = mode === 'wizard' && wizardStep === 4 && sandboxPhase === 'in_call';
+
   return (
-    <div className="flex h-dvh flex-col bg-canvas">
+    <div
+      className={cx(
+        'flex flex-col bg-canvas',
+        isCallDockActive
+          ? 'eb-viewport-dock-screen overflow-hidden'
+          : 'min-h-screen min-h-[100svh]',
+      )}
+    >
+      {mode === 'wizard' && (
+        <ValidationToast
+          message={validationToast}
+          onDismiss={() => setValidationToast(null)}
+          testId="wizard-validation-toast"
+        />
+      )}
       <AppHeader
-        showLocaleSwitcher={mode !== 'hub'}
+        aiMeta={lastAiMeta}
+        showLocaleSwitcher
         showGuideToggle
+        slim={mode === 'wizard' && wizardStep === 4}
         compactOnMobile={mode === 'wizard' && wizardStep === 4}
+        onReset={handleExitWizardToHub}
         status={
           mode === 'wizard' ? (
             <div className="flex flex-wrap items-center gap-2">
@@ -615,20 +933,41 @@ function EchoBridgeCareHomeContent() {
                     : wizardCopy.stepTitles[wizardStep]
                 }
               />
-              <CareAiModeBadge ai={lastAiMeta} compact />
             </div>
-          ) : lastAiMeta ? (
-            <CareAiModeBadge ai={lastAiMeta} compact />
           ) : undefined
         }
         actions={
           mode === 'wizard' ? (
             <Link
               href={CONSULT_PATH}
-              onClick={() => requestConsultReset()}
-              className={buttonClass('secondary', 'md', 'px-3 text-[12px] whitespace-nowrap')}
+              onClick={() => {
+                const chosenClinic =
+                  partnerName.trim() ||
+                  (hasSelectedClinic ? resolveDisplayClinicName(selectedClinic) : '');
+                if (chosenClinic) {
+                  const rawChosenAddress =
+                    isNonJa && selectedClinic.addressEn
+                      ? selectedClinic.addressEn
+                      : localizeJapaneseDomesticAddressForLocale(
+                          selectedClinic.address,
+                          userLocale,
+                        );
+                  const chosenAddress = isNonJa
+                    ? formatAddressFloorForLocale(rawChosenAddress, userLocale)
+                    : rawChosenAddress;
+                  requestConsultReset({
+                    clinicName: chosenClinic,
+                    clinicAddress: chosenAddress,
+                    chiefComplaint: symptoms.trim() || intent.trim(),
+                  });
+                  return;
+                }
+                requestConsultReset();
+              }}
+              data-testid="wizard-header-consult-link"
+              className={buttonClass('secondary', 'md', 'min-h-8 px-2.5 py-1 text-[12px] whitespace-nowrap')}
             >
-              <Stethoscope className="size-4 shrink-0" aria-hidden />
+              <Stethoscope className="size-3.5 shrink-0" aria-hidden />
               <span>{wizardCopy.headerConsultBtn}</span>
             </Link>
           ) : undefined
@@ -637,32 +976,37 @@ function EchoBridgeCareHomeContent() {
 
       {/* 予約ウィザード進行インジケーターバー（Step 0 / Step 1/4 〜 Step 4/4 ＋ 戻るボタン） */}
       {mode === 'wizard' && (
-        <div className="shrink-0 border-b border-line bg-surface px-4 py-2.5">
-          <div className="mx-auto flex w-full max-w-md flex-col gap-2">
+        <div
+          className={cx(
+            'shrink-0 border-b border-line bg-surface px-3.5',
+            wizardStep === 4 ? 'py-1.5' : 'py-2',
+          )}
+        >
+          <div className="mx-auto flex w-full max-w-md flex-col gap-1.5">
             <div className="flex items-center justify-between gap-2">
               <button
                 type="button"
                 data-testid="wizard-back-button"
                 onClick={handleWizardBack}
-                className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-line-strong bg-canvas px-2.5 py-1 text-[13px] font-bold text-ink hover:bg-subtle"
+                className="inline-flex min-h-8 items-center gap-1 rounded-lg border border-line-strong bg-canvas px-2.5 py-1 text-[12px] font-bold text-ink hover:bg-subtle"
               >
-                <ArrowLeft className="size-4 shrink-0" aria-hidden />
+                <ArrowLeft className="size-3.5 shrink-0" aria-hidden />
                 <span>
-                  {wizardStep === 0 || (wizardStep === 1 && !activeTriageResult)
-                    ? wizardCopy.backToHomeBtn
-                    : wizardCopy.backBtn}
+                  {wizardStep === 0 ? wizardCopy.backToHomeBtn : wizardCopy.backBtn}
                 </span>
               </button>
               <div className="text-right">
                 <span
                   data-testid="wizard-step-indicator"
-                  className="inline-flex items-center rounded-full bg-voice-soft px-2.5 py-0.5 text-[12px] font-bold text-voice-strong"
+                  className="inline-flex items-center rounded-full bg-voice-soft px-2.5 py-0.5 text-[11px] font-bold text-voice-strong"
                 >
                   {wizardStep === 0 ? 'Step 0' : `Step ${wizardStep}/4`}
                 </span>
-                <p className="mt-0.5 text-[11px] font-bold text-ink-2">
-                  {wizardCopy.stepTitles[wizardStep]}
-                </p>
+                {wizardStep !== 4 && (
+                  <p className="mt-0.5 text-[11px] font-bold text-ink-2">
+                    {wizardCopy.stepTitles[wizardStep]}
+                  </p>
+                )}
               </div>
             </div>
 
@@ -681,27 +1025,14 @@ function EchoBridgeCareHomeContent() {
         </div>
       )}
 
-      <main className="min-h-0 flex-1">
-        {/* ==================== ファーストビュー：「あなたの言語」6言語カード（3×2）中心のシンプルスタート画面 ==================== */}
+      <main className="flex min-h-0 flex-1 flex-col">
+        {/* ==================== ファーストビュー：1画面に美しく収まるシンプル言語選択スタート画面 ==================== */}
         {mode === 'hub' && (
-          <div className="h-full overflow-y-auto" data-testid="home-hub">
-            <div className="mx-auto flex min-h-full w-full max-w-md flex-col justify-center gap-5 px-4 py-6">
-              {/* 画面中央メイン最上部：「あなたの言語 / Select Your Language」6言語カード（3×2グリッド） */}
-              <div className="space-y-2" data-testid="hub-top-language-hero">
-                {!guideLanguageSelected && (
-                  <FloatingGuideBadge
-                    text={guideCopy.hubSelectLanguage}
-                    testId="hub-language-guide"
-                  />
-                )}
-                <LanguageSelector
-                  className={spotlightCardClass(!guideLanguageSelected ? 'active' : 'default')}
-                />
-              </div>
-
-              {/* クリーンな見出し（選択言語に即座に同期） */}
-              <div className="space-y-1.5 text-center">
-                <span className="inline-flex items-center gap-1.5 rounded-full bg-voice-soft px-3 py-1 text-[12px] font-bold text-voice-strong">
+          <div className="flex min-h-0 flex-1 flex-col justify-center overflow-hidden" data-testid="home-hub">
+            <div className="mx-auto flex w-full max-w-md flex-col justify-center gap-4 px-4 py-3">
+              {/* アプリタイトル・見出し（選択言語へリアルタイム切替） */}
+              <div className="space-y-1 text-center">
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-voice-soft px-3 py-0.5 text-[11px] font-bold text-voice-strong">
                   <ShieldCheck className="size-3.5 shrink-0" aria-hidden />
                   {hubCopy.heroBadge}
                 </span>
@@ -711,99 +1042,44 @@ function EchoBridgeCareHomeContent() {
                 >
                   {hubCopy.heroTitle}
                 </h1>
-                <p className="text-[13px] leading-relaxed text-ink-2">
+                <p className="text-[12px] leading-snug text-ink-2">
                   {hubCopy.heroSubtitle}
                 </p>
               </div>
 
-              {/* メイン進行CTA：「次へ：AI症状トリアージへ進む」（Step 0 へ一直線誘導） */}
-              <div className="space-y-2">
-                {guideLanguageSelected && (
-                  <FloatingGuideBadge
-                    text={guideCopy.hubChooseMode}
-                    testId="hub-mode-guide"
-                  />
+              {/* 6言語選択カード（1画面1箇所のガイドポップアップ付き・タップで自然に消える） */}
+              <div className="space-y-1.5" data-testid="hub-top-language-hero">
+                {!guideLanguageSelected && (
+                  <div className="flex justify-center">
+                    <FloatingGuideBadge
+                      text={guideCopy.hubSelectLanguage}
+                      testId="hub-language-guide"
+                    />
+                  </div>
                 )}
-                <button
-                  type="button"
-                  data-testid="hub-card-triage"
-                  onClick={() => {
-                    triggerHaptic('step');
-                    setMode('wizard');
-                    setWizardStep(0);
-                  }}
-                  className={buttonClass(
-                    'primary',
-                    'lg',
-                    cx(
-                      'w-full py-4 text-[16px] shadow-md ring-2 ring-teal-400/35',
-                      actionCueClass(true),
-                    ),
-                  )}
-                >
-                  <Compass className="size-5 shrink-0" aria-hidden />
-                  <span>{hubCopy.startPrimaryBtn}</span>
-                </button>
+                <LanguageSelector
+                  className={spotlightCardClass(!guideLanguageSelected ? 'active' : 'default')}
+                />
               </div>
 
-              {/* 控えめなサブ導線（当日受診カード・対面診察モード・トリアージスキップ予約・履歴） */}
-              <div
-                data-testid="hub-sub-links"
-                className="space-y-3 border-t border-line pt-4"
+              {/* 選択言語での開始ボタン（穏やかなリングパルス） */}
+              <button
+                type="button"
+                data-testid="hub-card-triage"
+                onClick={() => {
+                  triggerHaptic('step');
+                  setMode('wizard');
+                  setWizardStep(0);
+                }}
+                className={buttonClass(
+                  'primary',
+                  'lg',
+                  cx('w-full py-3.5 text-[15px] shadow-md', actionCueClass(true)),
+                )}
               >
-                <p className="text-[11px] font-bold tracking-wide text-ink-2">
-                  {hubCopy.startSubLinksLabel}
-                </p>
-
-                {/* 当日受診カードを開く（Step 5 ドック：デフォルト折りたたみ） */}
-                <SameDayVisitPanel
-                  reservation={latestReservation}
-                  testId="hub-step5-dock"
-                  defaultExpanded={step5AutoExpand}
-                />
-
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                  <Link
-                    href={CONSULT_PATH}
-                    onClick={() => {
-                      triggerHaptic('step');
-                      requestConsultReset();
-                    }}
-                    data-testid="hub-card-consult"
-                    className="flex min-h-11 items-center justify-between gap-2 rounded-xl border border-line-strong bg-surface px-3.5 py-2.5 text-left text-[12px] font-bold text-ink transition-colors hover:border-voice hover:bg-voice-soft"
-                  >
-                    <span className="line-clamp-2">{hubCopy.subConsultBtn}</span>
-                    <ArrowRight className="size-4 shrink-0 text-voice-strong" aria-hidden />
-                  </Link>
-
-                  <button
-                    type="button"
-                    data-testid="hub-card-booking"
-                    onClick={() => {
-                      triggerHaptic('step');
-                      setActiveTriageResult(null);
-                      setMode('wizard');
-                      setWizardStep(1);
-                    }}
-                    className="flex min-h-11 items-center justify-between gap-2 rounded-xl border border-line-strong bg-surface px-3.5 py-2.5 text-left text-[12px] font-bold text-ink transition-colors hover:border-voice hover:bg-voice-soft"
-                  >
-                    <span className="line-clamp-2">{hubCopy.subSkipBookingBtn}</span>
-                    <ArrowRight className="size-4 shrink-0 text-voice-strong" aria-hidden />
-                  </button>
-                </div>
-
-                {/* ローカル履歴（予約・受診件数と直近プレビュー） */}
-                <HomeHistorySection
-                  onStartRebooking={({ clinicName: name, symptomsMemo, originLocation: prevOrigin }) => {
-                    triggerHaptic('step');
-                    setSymptoms(symptomsMemo);
-                    setPartnerName(name);
-                    if (prevOrigin) setOriginLocation(prevOrigin);
-                    setMode('wizard');
-                    setWizardStep(1);
-                  }}
-                />
-              </div>
+                <span>{hubCopy.startPrimaryBtn}</span>
+                <ArrowRight className="size-5 shrink-0" aria-hidden />
+              </button>
             </div>
           </div>
         )}
@@ -812,13 +1088,14 @@ function EchoBridgeCareHomeContent() {
         {mode === 'wizard' && wizardStep === 0 && (
           <Step0TriageView
             initialSymptoms={symptoms}
+            onAiMeta={setLastAiMeta}
             onProceedToStep1={handleProceedFromStep0}
           />
         )}
 
         {/* ==================== Step 1: 受診条件（現在地GPS・希望エリア・希望日時）＆ 病院検索画面 ==================== */}
         {mode === 'wizard' && wizardStep === 1 && (
-          <div className="h-full overflow-y-auto" data-testid="wizard-step-1">
+          <div className="flex-1" data-testid="wizard-step-1">
             <div className="mx-auto flex w-full max-w-md flex-col gap-4 px-4 py-5">
               {/* Step 1 見出し */}
               <div className="space-y-1">
@@ -857,7 +1134,7 @@ function EchoBridgeCareHomeContent() {
                     {wizardCopy.step1GroundingInheritedPrefix}{' '}
                     {activeTriageResult.recommended_department_user}
                     {activeTriageResult.grounded_protocols[0]
-                      ? ` (${activeTriageResult.grounded_protocols[0].protocol_id})`
+                      ? ` (${activeTriageResult.grounded_protocols[0].symptom_classification_user})`
                       : ''}
                   </p>
                 </div>
@@ -881,25 +1158,34 @@ function EchoBridgeCareHomeContent() {
 
               <DemoDataNotice side="user" />
 
-              {!symptoms.trim() && (
-                <FloatingGuideBadge
-                  text={guideCopy.step1EnterSymptoms}
-                  testId="step1-symptoms-guide"
-                />
+              {/* 各画面1箇所のガイドポップアップ（エリア未選択時にGPS/駅選択を案内し、入力開始で自然に消える） */}
+              {!area.trim() && (
+                <div>
+                  <FloatingGuideBadge
+                    text={guideCopy.step1SelectArea}
+                    testId="step1-area-guide"
+                  />
+                </div>
               )}
 
-              {/* 4 -> 上部配置で即アクセス可能にしつつラベル番号・testIdを完全維持：現在地（GPS）・希望エリア */}
+              {/* 現在地（GPS）・希望エリア（必須）＆ 出発地（任意） */}
               <section
                 className={cx(
-                  'space-y-2.5 rounded-xl border border-line bg-surface p-4',
-                  spotlightCardClass(symptoms.trim() && !area.trim() ? 'active' : 'default'),
+                  'space-y-2.5 rounded-xl border bg-surface p-4',
+                  step1Errors.area
+                    ? 'border-danger ring-2 ring-danger/25'
+                    : cx('border-line', spotlightCardClass(!area.trim() ? 'active' : 'default')),
                 )}
               >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <label htmlFor="wizard-area" className="text-[15px] font-bold text-ink">
-                    {wizardCopy.areaHeading}
+                <div className="space-y-2">
+                  <label
+                    htmlFor="wizard-area"
+                    className="flex flex-wrap items-center gap-2 text-[15px] font-bold text-ink"
+                  >
+                    <span>{wizardCopy.areaHeading}</span>
+                    <FieldBadge required label={sharedCopy.requiredBadge} />
                   </label>
-                  <div className="flex flex-wrap items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
                       data-testid="area-fill-example-button"
@@ -909,59 +1195,74 @@ function EchoBridgeCareHomeContent() {
                         setOriginLocation(wizardCopy.originExampleValue);
                         setUsingGpsLocation(false);
                         setGpsStatus(null);
+                        setStep1Errors((prev) => (prev.area ? { ...prev, area: false } : prev));
+                        setValidationToast(null);
                       }}
                       className={buttonClass(
                         'secondary',
                         'md',
-                        'min-h-9 shrink-0 px-2.5 py-1 text-[12px] whitespace-nowrap',
+                        'min-h-9 shrink-0 px-3 py-1 text-[12px] whitespace-nowrap',
                       )}
                     >
+                      <Wand2 className="size-3.5 shrink-0 text-voice-strong" aria-hidden />
                       <span>{wizardCopy.fillFieldExampleBtn}</span>
                     </button>
                     <button
                       type="button"
                       data-testid="use-gps-button"
                       disabled={isLocating}
+                      aria-pressed={usingGpsLocation}
                       onClick={handleUseCurrentLocation}
-                      className={buttonClass(
-                        'accent',
-                        'md',
-                        'min-h-9 shrink-0 px-3 py-1 text-[12px] whitespace-nowrap',
+                      className={cx(
+                        'inline-flex min-h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg border px-3 py-1 text-[12px] font-bold whitespace-nowrap transition-colors disabled:cursor-not-allowed disabled:opacity-60',
+                        usingGpsLocation
+                          ? 'border-voice bg-voice text-on-voice shadow-xs'
+                          : 'border-line-strong bg-surface text-ink hover:border-voice/60 hover:bg-subtle',
                       )}
                     >
                       {isLocating ? (
-                        <LoaderCircle className="size-3.5 animate-spin text-voice" aria-hidden />
+                        <LoaderCircle className="size-3.5 shrink-0 animate-spin text-voice" aria-hidden />
                       ) : (
-                        <LocateFixed className="size-3.5 text-voice-strong" aria-hidden />
+                        <LocateFixed
+                          className={cx(
+                            'size-3.5 shrink-0',
+                            usingGpsLocation ? 'text-on-voice' : 'text-voice-strong',
+                          )}
+                          aria-hidden
+                        />
                       )}
-                      <span>{wizardCopy.useGpsBtn}</span>
+                      <span>{isLocating ? wizardCopy.locatingGpsBtn : wizardCopy.useGpsBtn}</span>
                     </button>
                   </div>
                 </div>
 
-                {/* 駅名・地域名のワンタップ入力例チップ（3駅横1行・6言語連動） */}
-                <div className="grid grid-cols-3 gap-1.5" data-testid="area-preset-chips">
+                {/* 駅名・地域名のワンタップ入力例チップ（折り返し表示・省略なし・6言語連動・SVGアイコン1個のみ） */}
+                <div className="flex flex-wrap gap-2" data-testid="area-preset-chips">
                   {wizardCopy.areaPresetChips.map((chip, idx) => {
-                    const selected = area === chip;
+                    const selected = !usingGpsLocation && area === chip;
                     return (
                       <button
                         key={chip}
                         type="button"
                         data-testid={`area-preset-chip-${idx}`}
+                        aria-pressed={selected}
                         onClick={() => {
                           triggerHaptic('tap');
                           setArea(chip);
                           setUsingGpsLocation(false);
                           setGpsStatus(null);
+                          setStep1Errors((prev) => (prev.area ? { ...prev, area: false } : prev));
+                          setValidationToast(null);
                         }}
                         className={cx(
-                          'inline-flex items-center justify-center whitespace-nowrap rounded-full border px-2 py-1 text-[12px] font-bold transition-colors',
+                          'inline-flex items-center justify-center gap-1.5 whitespace-normal text-left leading-snug rounded-full border px-3 py-1.5 text-[12px] font-bold transition-colors',
                           selected
                             ? 'border-voice bg-voice text-on-voice'
                             : 'border-line-strong bg-canvas text-ink-2 hover:border-voice hover:text-ink',
                         )}
                       >
-                        📍 {chip}
+                        <MapPin className="size-3 shrink-0" aria-hidden />
+                        <span>{chip}</span>
                       </button>
                     );
                   })}
@@ -973,21 +1274,41 @@ function EchoBridgeCareHomeContent() {
                   type="text"
                   value={area}
                   maxLength={100}
+                  aria-invalid={step1Errors.area || undefined}
                   onChange={(event) => {
-                    setArea(event.target.value);
+                    const val = event.target.value;
+                    setArea(val);
                     setUsingGpsLocation(false);
+                    if (val.trim()) {
+                      setStep1Errors((prev) => (prev.area ? { ...prev, area: false } : prev));
+                      setValidationToast(null);
+                    }
                   }}
                   placeholder={wizardCopy.areaPlaceholder}
-                  className="min-h-11 w-full rounded-lg border border-line-strong bg-canvas px-3 text-[14px] text-ink placeholder:text-ink-2/70 focus:border-voice"
+                  className={cx(
+                    'min-h-11 w-full rounded-lg border bg-canvas px-3 text-base text-ink select-text placeholder:text-ink-2/70 focus:border-voice',
+                    step1Errors.area ? 'border-danger ring-1 ring-danger/30' : 'border-line-strong',
+                  )}
                 />
+                {step1Errors.area && (
+                  <p
+                    role="alert"
+                    data-testid="step1-area-error"
+                    className="text-[13px] font-bold text-danger"
+                  >
+                    {wizardCopy.step1AreaError}
+                  </p>
+                )}
+
                 {!usingGpsLocation && (
                   <div className="space-y-1 pt-1">
                     <label
                       htmlFor="wizard-origin"
-                      className="flex items-center gap-1.5 text-[12px] font-bold text-ink-2"
+                      className="flex flex-wrap items-center gap-1.5 text-[12px] font-bold text-ink-2"
                     >
                       <Navigation className="size-3.5 shrink-0 text-voice-strong" aria-hidden />
                       <span>{wizardCopy.originLabel}</span>
+                      <FieldBadge required={false} label={sharedCopy.optionalBadge} />
                     </label>
                     <input
                       id="wizard-origin"
@@ -997,7 +1318,7 @@ function EchoBridgeCareHomeContent() {
                       maxLength={100}
                       onChange={(event) => setOriginLocation(event.target.value)}
                       placeholder={wizardCopy.originPlaceholder}
-                      className="min-h-10 w-full rounded-lg border border-line-strong bg-canvas px-3 text-[13px] text-ink placeholder:text-ink-2/70 focus:border-voice"
+                      className="min-h-10 w-full rounded-lg border border-line-strong bg-canvas px-3 text-base text-ink select-text placeholder:text-ink-2/70 focus:border-voice"
                     />
                   </div>
                 )}
@@ -1008,20 +1329,40 @@ function EchoBridgeCareHomeContent() {
                 )}
               </section>
 
-              {/* 3. 受診希望タイミング（最短 / 今日中 / 曜日指定）＆ 第1〜第3希望日時候補 */}
+              {/* 3. 受診希望タイミング（必須：最短 / 今日中 / 曜日指定）＆ 第1〜第3希望日時候補 */}
+              {!preferredSlots[0].trim() && (
+                <div>
+                  <FloatingGuideBadge
+                    text={guideCopy.step1SelectTiming}
+                    testId="step1-timing-guide"
+                  />
+                </div>
+              )}
+
               <section
                 data-testid="unified-preferred-timing-section"
-                className="space-y-3 rounded-xl border border-line bg-surface p-4"
+                className={cx(
+                  'space-y-3 rounded-xl border bg-surface p-4',
+                  step1Errors.weekday || step1Errors.slot1
+                    ? 'border-danger ring-2 ring-danger/25'
+                    : cx(
+                        'border-line',
+                        spotlightCardClass(
+                          Boolean(area.trim()) && !preferredSlots[0].trim() ? 'active' : 'default',
+                        ),
+                      ),
+                )}
               >
                 <div className="space-y-1">
-                  <p className="flex items-center gap-1.5 text-[15px] font-bold text-ink">
+                  <p className="flex flex-wrap items-center gap-1.5 text-[15px] font-bold text-ink">
                     <CalendarClock className="size-4 shrink-0 text-voice-strong" aria-hidden />
                     <span>{wizardCopy.timingHeading}</span>
+                    <FieldBadge required label={sharedCopy.requiredBadge} />
                   </p>
                   <p className="text-[12px] text-ink-2">{wizardCopy.timingHint}</p>
                 </div>
 
-                {/* ワンタップ受診希望タイミング（⚡ 最短 / 📅 今日中 / 🗓️ 曜日指定） */}
+                {/* ワンタップ受診希望タイミング（最短 / 今日中 / 曜日指定） */}
                 <div className="space-y-2 rounded-xl border border-line bg-subtle/60 p-2.5">
                   <div className="grid grid-cols-3 gap-1.5">
                     <button
@@ -1068,94 +1409,433 @@ function EchoBridgeCareHomeContent() {
                     </button>
                   </div>
 
-                  {smartTimeFilter === 'weekday' && (
-                    <div
-                      data-testid="smart-weekday-chips"
-                      className="grid grid-cols-7 gap-1 pt-0.5"
-                    >
-                      {WEEKDAY_CODES.map((dayCode, idx) => {
-                        const active = smartWeekday === dayCode;
+                  {smartTimeFilter === 'today' && (
+                    <div className="space-y-2">
+                      <p className="text-[11px] font-bold text-ink-2">
+                        {wizardCopy.todayTimeBandLabel}
+                      </p>
+                      <div
+                        data-testid="smart-today-timeband-chips"
+                        className="grid grid-cols-3 gap-1.5"
+                      >
+                        {WEEKDAY_TIME_BANDS.map((band) => {
+                          const active = smartTodayTimeBand === band;
+                          return (
+                            <button
+                              key={band}
+                              type="button"
+                              data-testid={`today-timeband-${band}`}
+                              aria-pressed={active}
+                              onClick={() => {
+                                triggerHaptic('tap');
+                                setSmartTodayTimeBand(band);
+                              }}
+                              className={cx(
+                                'min-h-8 rounded-lg border px-1.5 py-1 text-[11px] font-bold leading-tight transition-colors',
+                                active
+                                  ? 'border-voice bg-voice-soft text-voice-strong ring-1 ring-voice/50'
+                                  : 'border-line-strong bg-surface text-ink hover:border-voice',
+                              )}
+                            >
+                              {weekdayTimeBandLabels[band]}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      {(() => {
+                        const todayBandLabel = buildTodayTimeBandLabel(
+                          userLocale,
+                          smartTodayTimeBand,
+                        );
+                        const alreadyAdded = preferredSlots.includes(todayBandLabel);
                         return (
                           <button
-                            key={dayCode}
                             type="button"
-                            data-testid={`weekday-chip-${dayCode}`}
-                            aria-pressed={active}
-                            onClick={() => handleSelectStep1Timing('weekday', dayCode)}
+                            data-testid="today-add-slot-button"
+                            aria-pressed={alreadyAdded}
+                            disabled={!alreadyAdded && !hasEmptyPreferredSlot}
+                            onClick={() => {
+                              triggerHaptic('tap');
+                              const nextSlots = addPreferredSlot(
+                                preferredSlots,
+                                todayBandLabel,
+                              );
+                              setPreferredSlots(nextSlots);
+                              if (nextSlots[0].trim()) {
+                                setStep1Errors((prev) =>
+                                  prev.slot1 ? { ...prev, slot1: false } : prev,
+                                );
+                                setValidationToast(null);
+                              }
+                            }}
                             className={cx(
-                              'min-h-8 rounded-lg border text-[12px] font-bold transition-colors',
-                              active
-                                ? 'border-voice bg-voice text-on-voice'
-                                : 'border-line-strong bg-surface text-ink hover:border-voice',
+                              'flex min-h-9 w-full items-center justify-center gap-1.5 rounded-lg border px-3 py-1.5 text-[12px] font-bold transition-colors disabled:opacity-45',
+                              alreadyAdded
+                                ? 'border-voice bg-voice text-on-voice shadow-2xs'
+                                : 'border-voice/60 bg-surface text-voice-strong hover:bg-voice-soft',
                             )}
                           >
-                            {phase1Copy.weekdays[idx]}
+                            {alreadyAdded ? (
+                              <Check className="size-3.5 shrink-0" aria-hidden />
+                            ) : (
+                              <Plus className="size-3.5 shrink-0" aria-hidden />
+                            )}
+                            <span>
+                              {alreadyAdded
+                                ? `${wizardCopy.weekdaySlotAddedBtn}（${todayBandLabel}）`
+                                : wizardCopy.weekdayAddSlotBtn(todayBandLabel)}
+                            </span>
                           </button>
                         );
-                      })}
+                      })()}
                     </div>
+                  )}
+
+                  {smartTimeFilter === 'weekday' && (
+                    <div className="space-y-2">
+                      <div
+                        data-testid="smart-weekday-chips"
+                        className={cx(
+                          'grid grid-cols-7 gap-1 rounded-lg p-1',
+                          step1Errors.weekday && 'border border-danger bg-danger-soft/40',
+                        )}
+                      >
+                        {WEEKDAY_CODES.map((dayCode, idx) => {
+                          const active = smartWeekday === dayCode;
+                          return (
+                            <button
+                              key={dayCode}
+                              type="button"
+                              data-testid={`weekday-chip-${dayCode}`}
+                              aria-pressed={active}
+                              onClick={() => handleSelectStep1Timing('weekday', dayCode)}
+                              className={cx(
+                                'min-h-8 rounded-lg border text-[12px] font-bold transition-colors',
+                                active
+                                  ? 'border-voice bg-voice text-on-voice'
+                                  : 'border-line-strong bg-surface text-ink hover:border-voice',
+                              )}
+                            >
+                              {phase1Copy.weekdays[idx]}
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <p className="text-[11px] font-bold text-ink-2">
+                          {wizardCopy.weekdayTimeBandLabel}
+                        </p>
+                        <div
+                          data-testid="smart-weekday-timeband-chips"
+                          className="grid grid-cols-3 gap-1.5"
+                        >
+                          {WEEKDAY_TIME_BANDS.map((band) => {
+                            const active = smartWeekdayTimeBand === band;
+                            return (
+                              <button
+                                key={band}
+                                type="button"
+                                data-testid={`weekday-timeband-${band}`}
+                                aria-pressed={active}
+                                onClick={() => {
+                                  triggerHaptic('tap');
+                                  setSmartWeekdayTimeBand(band);
+                                  if (!smartWeekday) {
+                                    setSmartWeekday('mon');
+                                  }
+                                  setStep1Errors((prev) =>
+                                    prev.weekday ? { ...prev, weekday: false } : prev,
+                                  );
+                                }}
+                                className={cx(
+                                  'min-h-8 rounded-lg border px-1.5 py-1 text-[11px] font-bold leading-tight transition-colors',
+                                  active
+                                    ? 'border-voice bg-voice-soft text-voice-strong ring-1 ring-voice/50'
+                                    : 'border-line-strong bg-surface text-ink hover:border-voice',
+                                )}
+                              >
+                                {weekdayTimeBandLabels[band]}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {(() => {
+                        const targetWeekday = smartWeekday ?? 'mon';
+                        const combinedLabel = buildWeekdayTimeBandLabel(
+                          userLocale,
+                          targetWeekday,
+                          smartWeekdayTimeBand,
+                        );
+                        const alreadyAdded = preferredSlots.includes(combinedLabel);
+                        return (
+                          <button
+                            type="button"
+                            data-testid="weekday-add-slot-button"
+                            aria-pressed={alreadyAdded}
+                            disabled={!alreadyAdded && !hasEmptyPreferredSlot}
+                            onClick={() => {
+                              triggerHaptic('tap');
+                              if (!smartWeekday) {
+                                setSmartWeekday(targetWeekday);
+                              }
+                              const nextSlots = addPreferredSlot(
+                                preferredSlots,
+                                combinedLabel,
+                              );
+                              setPreferredSlots(nextSlots);
+                              setStep1Errors((prev) => ({
+                                ...prev,
+                                weekday: false,
+                                ...(nextSlots[0].trim() ? { slot1: false } : {}),
+                              }));
+                              if (nextSlots[0].trim()) {
+                                setValidationToast(null);
+                              }
+                            }}
+                            className={cx(
+                              'flex min-h-9 w-full items-center justify-center gap-1.5 rounded-lg border px-3 py-1.5 text-[12px] font-bold transition-colors disabled:opacity-45',
+                              alreadyAdded
+                                ? 'border-voice bg-voice text-on-voice shadow-2xs'
+                                : 'border-voice/60 bg-surface text-voice-strong hover:bg-voice-soft',
+                            )}
+                          >
+                            {alreadyAdded ? (
+                              <Check className="size-3.5 shrink-0" aria-hidden />
+                            ) : (
+                              <Plus className="size-3.5 shrink-0" aria-hidden />
+                            )}
+                            <span>
+                              {alreadyAdded
+                                ? `${wizardCopy.weekdaySlotAddedBtn}（${combinedLabel}）`
+                                : wizardCopy.weekdayAddSlotBtn(combinedLabel)}
+                            </span>
+                          </button>
+                        );
+                      })()}
+                    </div>
+                  )}
+
+                  {step1Errors.weekday && (
+                    <p
+                      role="alert"
+                      data-testid="step1-weekday-error"
+                      className="text-[13px] font-bold text-danger"
+                    >
+                      {wizardCopy.step1WeekdayError}
+                    </p>
+                  )}
+
+                  {isEarliestLocked && (
+                    <p
+                      data-testid="earliest-slot-lock-notice"
+                      className="text-[11px] font-medium text-voice-strong"
+                    >
+                      {wizardCopy.earliestSlotLockNotice}
+                    </p>
                   )}
                 </div>
 
-                {/* クイック日時候補チップ（6言語完全同期） */}
-                <div className="flex flex-wrap gap-1.5">
-                  {slotPresets.map((preset) => {
-                    const isUsed = preferredSlots.includes(preset);
-                    return (
+                {/* 日付ローリング＋午前/午後選択＋追加ボタン（第1〜第3希望へ順番追加） */}
+                <div
+                  data-testid="date-rolling-picker"
+                  className="space-y-2 rounded-xl border border-line bg-subtle/50 p-2.5"
+                >
+                  <p className="text-[11px] font-bold text-ink-2">
+                    {wizardCopy.dateRollingLabel}
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex items-center gap-1 rounded-lg border border-line-strong bg-surface p-0.5">
                       <button
-                        key={preset}
                         type="button"
+                        data-testid="rolling-date-prev"
+                        aria-label={wizardCopy.dateRollingPrevAria}
+                        disabled={isEarliestLocked || rollingDayOffset <= 0}
                         onClick={() => {
-                          if (isUsed) return;
                           triggerHaptic('tap');
-                          const emptyIdx = preferredSlots.findIndex((s) => !s.trim());
-                          const targetIdx = (emptyIdx >= 0 ? emptyIdx : 0) as 0 | 1 | 2;
-                          updateSlot(targetIdx, preset);
+                          setRollingDayOffset((prev) => Math.max(0, prev - 1));
+                        }}
+                        className="inline-flex size-8 items-center justify-center rounded-md text-ink transition-colors hover:bg-canvas disabled:opacity-35"
+                      >
+                        <ChevronLeft className="size-4" aria-hidden />
+                      </button>
+                      <span
+                        data-testid="rolling-date-display"
+                        className="min-w-22 px-1.5 text-center text-[13px] font-bold text-ink tabular-nums"
+                      >
+                        {buildRollingDateDisplay(userLocale, rollingDayOffset)}
+                      </span>
+                      <button
+                        type="button"
+                        data-testid="rolling-date-next"
+                        aria-label={wizardCopy.dateRollingNextAria}
+                        disabled={isEarliestLocked || rollingDayOffset >= 30}
+                        onClick={() => {
+                          triggerHaptic('tap');
+                          setRollingDayOffset((prev) => Math.min(30, prev + 1));
+                        }}
+                        className="inline-flex size-8 items-center justify-center rounded-md text-ink transition-colors hover:bg-canvas disabled:opacity-35"
+                      >
+                        <ChevronRight className="size-4" aria-hidden />
+                      </button>
+                    </div>
+
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        data-testid="rolling-band-am"
+                        aria-pressed={rollingTimeBand === 'am'}
+                        disabled={isEarliestLocked}
+                        onClick={() => {
+                          triggerHaptic('tap');
+                          setRollingTimeBand('am');
                         }}
                         className={cx(
-                          'rounded-full border px-2.5 py-1 text-[12px] font-bold transition-colors',
-                          isUsed
-                            ? 'border-voice/50 bg-voice-soft text-voice-strong'
-                            : 'border-line-strong bg-canvas text-ink-2 hover:border-voice hover:text-ink',
+                          'min-h-9 rounded-lg border px-2.5 py-1 text-[12px] font-bold transition-colors disabled:opacity-45',
+                          rollingTimeBand === 'am'
+                            ? 'border-voice bg-voice-soft text-voice-strong ring-1 ring-voice/50'
+                            : 'border-line-strong bg-surface text-ink hover:border-voice',
                         )}
                       >
-                        + {preset}
+                        {wizardCopy.dateRollingAm}
                       </button>
+                      <button
+                        type="button"
+                        data-testid="rolling-band-pm"
+                        aria-pressed={rollingTimeBand === 'pm'}
+                        disabled={isEarliestLocked}
+                        onClick={() => {
+                          triggerHaptic('tap');
+                          setRollingTimeBand('pm');
+                        }}
+                        className={cx(
+                          'min-h-9 rounded-lg border px-2.5 py-1 text-[12px] font-bold transition-colors disabled:opacity-45',
+                          rollingTimeBand === 'pm'
+                            ? 'border-voice bg-voice-soft text-voice-strong ring-1 ring-voice/50'
+                            : 'border-line-strong bg-surface text-ink hover:border-voice',
+                        )}
+                      >
+                        {wizardCopy.dateRollingPm}
+                      </button>
+                    </div>
+
+                    <button
+                      type="button"
+                      data-testid="rolling-date-add-button"
+                      disabled={isEarliestLocked || filledSlotCount >= 3 || !hasEmptyPreferredSlot}
+                      onClick={() => {
+                        triggerHaptic('tap');
+                        const nextLabel = buildRollingDateSlotLabel(
+                          userLocale,
+                          rollingDayOffset,
+                          rollingTimeBand,
+                        );
+                        const nextSlots = addPreferredSlot(preferredSlots, nextLabel);
+                        setPreferredSlots(nextSlots);
+                        if (nextSlots[0].trim()) {
+                          setStep1Errors((prev) =>
+                            prev.slot1 ? { ...prev, slot1: false } : prev,
+                          );
+                          setValidationToast(null);
+                        }
+                      }}
+                      className={buttonClass(
+                        'primary',
+                        'md',
+                        'min-h-9 shrink-0 px-3 py-1 text-[12px] font-bold whitespace-nowrap disabled:opacity-45',
+                      )}
+                    >
+                      <Plus className="size-3.5 shrink-0" aria-hidden />
+                      <span>{wizardCopy.dateRollingAddBtn}</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* 第1〜第3希望入力欄（右端の × でワンクリック削除＋上詰め） */}
+                <div className="space-y-2">
+                  {([0, 1, 2] as const).map((idx) => {
+                    const hasValue = preferredSlots[idx].trim().length > 0;
+                    const slotDisabled = isEarliestLocked && idx > 0;
+                    return (
+                      <div key={idx} className="space-y-1">
+                        <div className="flex items-center gap-1.5">
+                          <label
+                            htmlFor={`wizard-preferred-slot-${idx}`}
+                            className="w-20 shrink-0 text-[12px] font-bold text-ink-2"
+                          >
+                            {wizardCopy.slotChoiceLabels[idx]}
+                          </label>
+                          <input
+                            id={`wizard-preferred-slot-${idx}`}
+                            type="text"
+                            data-testid={`preferred-slot-${idx}`}
+                            value={preferredSlots[idx]}
+                            maxLength={80}
+                            disabled={slotDisabled}
+                            aria-invalid={idx === 0 && step1Errors.slot1 ? true : undefined}
+                            onChange={(event) => updateSlot(idx, event.target.value)}
+                            placeholder={slotPresets[idx] ?? ''}
+                            className={cx(
+                              'min-h-10 min-w-0 flex-1 rounded-lg border bg-canvas px-3 text-base text-ink select-text placeholder:text-ink-2/60 focus:border-voice disabled:cursor-not-allowed disabled:opacity-50',
+                              idx === 0 && step1Errors.slot1
+                                ? 'border-danger ring-2 ring-danger/30'
+                                : 'border-line-strong',
+                            )}
+                          />
+                          <button
+                            type="button"
+                            data-testid={`clear-slot-${idx}`}
+                            aria-label={wizardCopy.clearSlotAria(wizardCopy.slotChoiceLabels[idx])}
+                            disabled={!hasValue || slotDisabled}
+                            onClick={() => {
+                              triggerHaptic('tap');
+                              const next = removePreferredSlotAt(preferredSlots, idx);
+                              setPreferredSlots(next);
+                              if (
+                                (idx === 0 && isEarliestLocked) ||
+                                !next.some((s) => s.trim())
+                              ) {
+                                setSmartTimeFilter(null);
+                              }
+                            }}
+                            className="inline-flex size-9 shrink-0 items-center justify-center rounded-lg border border-line-strong bg-canvas text-ink-2 transition-colors hover:border-danger hover:bg-danger-soft hover:text-danger disabled:opacity-35"
+                          >
+                            <X className="size-4" aria-hidden />
+                          </button>
+                        </div>
+                        {idx === 0 && step1Errors.slot1 && (
+                          <p
+                            role="alert"
+                            data-testid="step1-slot1-error"
+                            className="text-[13px] font-bold text-danger"
+                          >
+                            {wizardCopy.step1Slot1Error}
+                          </p>
+                        )}
+                      </div>
                     );
                   })}
                 </div>
-
-                {/* 第1〜第3希望入力欄 */}
-                <div className="space-y-2">
-                  {([0, 1, 2] as const).map((idx) => (
-                    <label key={idx} className="flex items-center gap-2">
-                      <span className="w-20 shrink-0 text-[12px] font-bold text-ink-2">
-                        {wizardCopy.slotChoiceLabels[idx]}
-                      </span>
-                      <input
-                        type="text"
-                        data-testid={`preferred-slot-${idx}`}
-                        value={preferredSlots[idx]}
-                        maxLength={80}
-                        onChange={(event) => updateSlot(idx, event.target.value)}
-                        placeholder={slotPresets[idx] ?? ''}
-                        className="min-h-10 min-w-0 flex-1 rounded-lg border border-line-strong bg-canvas px-3 text-[13px] text-ink placeholder:text-ink-2/60 focus:border-voice"
-                      />
-                    </label>
-                  ))}
-                </div>
               </section>
 
-              {/* 1. 主訴・具体的な要件（Step 0 から自動引き継ぎ・微調整可能） */}
+              {/* 1. 主訴・具体的な要件（必須：Step 0 から自動引き継ぎ・微調整可能） */}
               <section
                 className={cx(
-                  'space-y-2.5 rounded-xl border border-line bg-surface p-4',
-                  spotlightCardClass(!symptoms.trim() ? 'active' : 'default'),
+                  'space-y-2.5 rounded-xl border bg-surface p-4',
+                  step1Errors.symptoms
+                    ? 'border-danger ring-2 ring-danger/25'
+                    : 'border-line',
                 )}
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <label htmlFor="wizard-symptoms" className="min-w-0 text-[15px] font-bold text-ink">
-                    {wizardCopy.symptomsLabel}
+                  <label
+                    htmlFor="wizard-symptoms"
+                    className="flex min-w-0 flex-wrap items-center gap-2 text-[15px] font-bold text-ink"
+                  >
+                    <span>{wizardCopy.symptomsLabel}</span>
+                    <FieldBadge required label={sharedCopy.requiredBadge} />
                   </label>
                   <div className="flex flex-wrap items-center gap-1.5">
                     <button
@@ -1186,11 +1866,7 @@ function EchoBridgeCareHomeContent() {
                       className={buttonClass(
                         'accent',
                         'md',
-                        cx(
-                          'min-h-9 shrink-0 px-3 py-1.5 text-[12px] whitespace-nowrap',
-                          !symptoms.trim() && 'ring-2 ring-teal-300/60',
-                          actionCueClass(!symptoms.trim()),
-                        ),
+                        'min-h-9 shrink-0 px-3 py-1.5 text-[12px] whitespace-nowrap',
                       )}
                     >
                       <Wand2 className="size-3.5 shrink-0" aria-hidden />
@@ -1203,15 +1879,65 @@ function EchoBridgeCareHomeContent() {
                   rows={3}
                   value={symptoms}
                   maxLength={500}
-                  onChange={(event) => setSymptoms(event.target.value)}
+                  aria-invalid={step1Errors.symptoms || undefined}
+                  onChange={(event) => {
+                    const val = event.target.value;
+                    setSymptoms(val);
+                    if (!hasManuallyPickedDept) {
+                      const autoDept = inferDepartmentChoiceFromSymptoms(val);
+                      if (autoDept) {
+                        setPreferredDepartment(autoDept);
+                      }
+                    }
+                    if (val.trim()) {
+                      setStep1Errors((prev) =>
+                        prev.symptoms ? { ...prev, symptoms: false } : prev,
+                      );
+                      setValidationToast(null);
+                    }
+                  }}
                   placeholder={wizardCopy.symptomsPlaceholder}
-                  className="w-full resize-none rounded-lg border border-line-strong bg-canvas px-3 py-2.5 text-[15px] leading-relaxed text-ink placeholder:text-ink-2/70 focus:border-voice"
+                  className={cx(
+                    'w-full resize-none rounded-lg border bg-canvas px-3 py-2.5 text-base leading-relaxed text-ink select-text placeholder:text-ink-2/70 focus:border-voice',
+                    step1Errors.symptoms
+                      ? 'border-danger ring-1 ring-danger/30'
+                      : 'border-line-strong',
+                  )}
                 />
+                {symptoms.length > 0 && (
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      data-testid="step1-clear-symptoms-button"
+                      onClick={() => {
+                        triggerHaptic('tap');
+                        setSymptoms('');
+                        setHasManuallyPickedDept(false);
+                      }}
+                      className="inline-flex min-h-8 items-center gap-1 rounded-md border border-line bg-canvas px-2.5 py-1 text-[12px] font-bold text-ink-2 hover:border-line-strong hover:text-ink"
+                    >
+                      <X className="size-3.5 shrink-0" aria-hidden />
+                      <span>{sharedCopy.clearInputBtn}</span>
+                    </button>
+                  </div>
+                )}
+                {step1Errors.symptoms && (
+                  <p
+                    role="alert"
+                    data-testid="step1-symptoms-error"
+                    className="text-[13px] font-bold text-danger"
+                  >
+                    {wizardCopy.step1SymptomsError}
+                  </p>
+                )}
               </section>
 
-              {/* 2. 希望する診療科チップ（Step 0 推奨診療科を引き継ぎ・6言語連動） */}
+              {/* 2. 希望する診療科チップ（必須：Step 0 推奨診療科を引き継ぎ・6言語連動） */}
               <section className="space-y-2.5 rounded-xl border border-line bg-surface p-4">
-                <p className="text-[15px] font-bold text-ink">{wizardCopy.deptHeading}</p>
+                <p className="flex flex-wrap items-center gap-2 text-[15px] font-bold text-ink">
+                  <span>{wizardCopy.deptHeading}</span>
+                  <FieldBadge required label={sharedCopy.requiredBadge} />
+                </p>
                 <div
                   role="radiogroup"
                   aria-label={wizardCopy.deptAria}
@@ -1221,7 +1947,7 @@ function EchoBridgeCareHomeContent() {
                     const checked = preferredDepartment === dept.id;
                     const label =
                       DEPARTMENT_LABELS_5[dept.id]?.[userLocale] ??
-                      (isEn ? dept.labelEn : dept.labelJa);
+                      (isNonJa ? dept.labelEn : dept.labelJa);
                     return (
                       <button
                         key={dept.id}
@@ -1232,6 +1958,7 @@ function EchoBridgeCareHomeContent() {
                         onClick={() => {
                           triggerHaptic('tap');
                           setPreferredDepartment(dept.id);
+                          setHasManuallyPickedDept(dept.id !== 'ai_auto');
                         }}
                         className={cx(
                           'min-h-10 rounded-full border px-3.5 py-1.5 text-[13px] font-bold transition-colors',
@@ -1247,13 +1974,7 @@ function EchoBridgeCareHomeContent() {
                 </div>
               </section>
 
-              {Boolean(symptoms.trim()) && !isSearchingClinics && (
-                <FloatingGuideBadge
-                  text={guideCopy.step1ProceedSearch}
-                  testId="step1-next-guide"
-                />
-              )}
-
+              {/* 必須入力がすべて揃ったときのみ穏やかなリングパルス */}
               <button
                 type="button"
                 data-testid="wizard-step1-next"
@@ -1262,19 +1983,18 @@ function EchoBridgeCareHomeContent() {
                 className={buttonClass(
                   'primary',
                   'lg',
-                  cx('w-full', actionCueClass(Boolean(symptoms.trim()) && !isSearchingClinics)),
+                  cx('w-full', actionCueClass(isStep1Valid && !isSearchingClinics)),
                 )}
               >
                 {isSearchingClinics ? (
                   <>
-                    <LoaderCircle className="size-5 animate-spin" aria-hidden />
+                    <LoaderCircle className="size-5 shrink-0 animate-spin" aria-hidden />
                     <span>{wizardCopy.searchingClinicsBtn}</span>
                   </>
                 ) : (
                   <>
-                    <Sparkles className="size-5 shrink-0" aria-hidden />
                     <span>{wizardCopy.searchClinicsBtn}</span>
-                    <ArrowRight className="size-4 shrink-0" aria-hidden />
+                    <ArrowRight className="size-5 shrink-0" aria-hidden />
                   </>
                 )}
               </button>
@@ -1284,7 +2004,7 @@ function EchoBridgeCareHomeContent() {
 
         {/* ==================== Step 2: スマート病院検索・選定（Step 1 の希望条件を自動引き継ぎ） ==================== */}
         {mode === 'wizard' && wizardStep === 2 && (
-          <div className="h-full overflow-y-auto" data-testid="wizard-step-2">
+          <div className="flex-1" data-testid="wizard-step-2">
             <div className="mx-auto flex w-full max-w-md flex-col gap-4 px-4 py-5">
               {/* Step 0 公的プロトコル・グラウンディング根拠バッジ */}
               {activeTriageResult && (
@@ -1298,18 +2018,25 @@ function EchoBridgeCareHomeContent() {
                       <span>{phase1Copy.groundedBadgeLabel}</span>
                     </span>
                     {placesSource && (
-                      <span className="rounded-md border border-line bg-surface px-2 py-0.5 text-[10px] font-bold text-ink-2">
+                      <span
+                        data-testid="step2-places-source-badge"
+                        className="rounded-md border border-line bg-surface px-2 py-0.5 text-[10px] font-bold text-ink-2"
+                      >
                         {placesSource === 'google_places'
-                          ? 'Google Maps Places API'
-                          : 'Smart Places Mock Fallback'}
+                          ? wizardCopy.placesSourceGoogle
+                          : wizardCopy.placesSourceMock}
                       </span>
                     )}
                   </div>
+                  <p className="text-[12px] font-bold text-ink">
+                    {phase1Copy.officialProtocolSourceTitle}
+                  </p>
                   {activeTriageResult.grounded_protocols.map((p) => (
-                    <p key={p.protocol_id} className="text-[12px] font-bold text-ink">
-                      {p.protocol_id} · {p.protocol_source}
+                    <p key={p.symptom_code} className="text-[12px] font-bold text-voice-strong">
+                      {p.symptom_classification_user}
                     </p>
                   ))}
+                  <OfficialProtocolLinks compact testIdPrefix="step2-source" />
                 </div>
               )}
 
@@ -1326,13 +2053,26 @@ function EchoBridgeCareHomeContent() {
                     >
                       <Clock className="size-3 shrink-0" aria-hidden />
                       <span>
-                        {preferredSlots.find((s) => s.trim()) ||
-                          buildSlotLabelForTimeFilter(userLocale, smartTimeFilter, smartWeekday)}
+                        {preferredSlots.find((s) => s.trim())
+                          ? localizePreferredSlot(
+                              preferredSlots.find((s) => s.trim())!,
+                              userLocale,
+                            )
+                          : buildSlotLabelForTimeFilter(
+                              userLocale,
+                              smartTimeFilter ?? 'earliest',
+                              smartWeekday ?? undefined,
+                              smartTimeFilter === 'weekday'
+                                ? smartWeekdayTimeBand
+                                : smartTimeFilter === 'today'
+                                  ? smartTodayTimeBand
+                                  : undefined,
+                            )}
                       </span>
                     </span>
                   </div>
                   <p className="text-[14px] font-bold leading-snug text-ink">
-                    {isEn && searchResult.organizedSymptomsEn
+                    {isNonJa && searchResult.organizedSymptomsEn
                       ? searchResult.organizedSymptomsEn
                       : searchResult.organizedSymptoms}
                   </p>
@@ -1352,162 +2092,217 @@ function EchoBridgeCareHomeContent() {
                 </section>
               )}
 
-              <FloatingGuideBadge
-                text={guideCopy.step2SelectClinic}
-                testId="step2-clinic-guide"
-              />
-
-              {/* 最上部固定：[審査・検証用] EchoBridge Care 模擬クリニック ＋ 参考クリニック候補 */}
-              <div className="space-y-3">
-                {(searchResult?.clinics ?? [SANDBOX_CLINIC]).map((clinic) => {
-                  const isLocalizedSandbox =
-                    Boolean(clinic.isSandbox) &&
-                    userLocale !== 'ja-JP' &&
-                    userLocale !== 'en-US';
-                  const displayName = isLocalizedSandbox
-                    ? wizardCopy.sandboxName
-                    : isEn && clinic.nameEn
-                      ? clinic.nameEn
-                      : clinic.name;
-                  const displayDepts = isLocalizedSandbox
-                    ? wizardCopy.sandboxDepts
-                    : isEn && clinic.departmentsEn
-                      ? clinic.departmentsEn
-                      : clinic.departments;
-                  const displayAddress = isLocalizedSandbox
-                    ? wizardCopy.sandboxAddress
-                    : isEn && clinic.addressEn
-                      ? clinic.addressEn
-                      : clinic.address;
-                  const displayDistance = isLocalizedSandbox
-                    ? wizardCopy.sandboxDistance
-                    : isEn && clinic.distanceNoteEn
-                      ? clinic.distanceNoteEn
-                      : clinic.distanceNote;
-                  const displayReason = isLocalizedSandbox
-                    ? wizardCopy.sandboxReason
-                    : isEn && clinic.matchReasonEn
-                      ? clinic.matchReasonEn
-                      : clinic.matchReason;
-                  const displayHours =
-                    clinic.isSandbox && userLocale !== 'ja-JP'
-                      ? wizardCopy.sandboxHours
-                      : clinic.hours;
-                  const displayFeatures =
-                    clinic.isSandbox && userLocale !== 'ja-JP'
-                      ? wizardCopy.sandboxFeatures
-                      : clinic.features;
-                  const displayPhone =
-                    clinic.isSandbox && userLocale !== 'ja-JP' && clinic.phone
-                      ? `03-0000-0000 (${wizardCopy.noRealCallDetail})`
-                      : clinic.phone;
-
-                  return (
-                    <div
-                      key={clinic.id}
-                      data-testid={clinic.isSandbox ? 'sandbox-clinic-card' : `clinic-card-${clinic.id}`}
-                      className={cx(
-                        'space-y-2.5 rounded-2xl border-2 p-4 transition-colors',
-                        clinic.isSandbox
-                          ? cx('border-voice bg-voice-soft/70 shadow-sm', spotlightCardClass('active'))
-                          : 'border-line-strong bg-surface',
-                      )}
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="space-y-1">
-                          {clinic.isSandbox && (
-                            <span className="inline-flex items-center gap-1 rounded-full bg-voice px-2.5 py-0.5 text-[11px] font-bold text-on-voice">
-                              <Bot className="size-3" aria-hidden />
-                              {wizardCopy.pinnedSandboxBadge}
-                            </span>
-                          )}
-                          <h2 className="text-[16px] font-bold leading-snug text-ink">
-                            {displayName}
-                          </h2>
-                        </div>
-                      </div>
-
-                      <p className="text-[12px] font-medium text-ink-2">
-                        {displayDepts.join(' / ')} ・ {displayDistance}
-                      </p>
-
-                      {/* 電話番号・住所・診察時間の明示表示 */}
-                      <div className="space-y-1 rounded-xl border border-line bg-canvas/80 px-3 py-2 text-[12px] text-ink-2">
-                        <p className="flex items-start gap-1.5">
-                          <MapPin className="mt-0.5 size-3.5 shrink-0 text-voice-strong" aria-hidden />
-                          <span>
-                            <strong className="text-ink">{phase1Copy.addressLabel}:</strong>{' '}
-                            {displayAddress}
-                          </span>
-                        </p>
-                        <p className="flex items-start gap-1.5">
-                          <Clock className="mt-0.5 size-3.5 shrink-0 text-voice-strong" aria-hidden />
-                          <span>
-                            <strong className="text-ink">{phase1Copy.hoursLabel}:</strong>{' '}
-                            {displayHours}
-                            {clinic.earliestSlotLabel ? ` · ${clinic.earliestSlotLabel}` : ''}
-                          </span>
-                        </p>
-                        {displayPhone && (
-                          <p className="flex items-start gap-1.5" data-testid={`clinic-phone-${clinic.id}`}>
-                            <Phone className="mt-0.5 size-3.5 shrink-0 text-voice-strong" aria-hidden />
-                            <span>
-                              <strong className="text-ink">{phase1Copy.phoneLabel}:</strong>{' '}
-                              {displayPhone}
-                            </span>
-                          </p>
-                        )}
-                      </div>
-
-                      <div className="flex flex-wrap gap-1">
-                        {displayFeatures.map((feat) => (
-                          <span
-                            key={feat}
-                            className="rounded-md border border-line bg-canvas px-2 py-0.5 text-[11px] text-ink-2"
-                          >
-                            {feat}
-                          </span>
-                        ))}
-                      </div>
-                      <p className="text-[12px] leading-relaxed text-ink">{displayReason}</p>
-
-                      <button
-                        type="button"
-                        data-testid={
-                          clinic.isSandbox
-                            ? 'select-sandbox-clinic-button'
-                            : `select-clinic-${clinic.id}`
-                        }
-                        onClick={() => applyClinicSelectionToStep3(clinic, searchResult)}
-                        className={buttonClass(
-                          clinic.isSandbox ? 'primary' : 'secondary',
-                          'md',
-                          cx(
-                            'w-full text-[14px]',
-                            clinic.isSandbox && 'ring-3 ring-teal-300/60',
-                            actionCueClass(Boolean(clinic.isSandbox)),
-                          ),
-                        )}
-                      >
-                        <CheckCircle2 className="size-4 shrink-0" aria-hidden />
-                        <span>
-                          {clinic.isSandbox
-                            ? wizardCopy.selectSandboxBtn
-                            : wizardCopy.selectRegularClinicBtn}
-                        </span>
-                        {clinic.isSandbox && <ArrowRight className="size-4 shrink-0" aria-hidden />}
-                      </button>
-                    </div>
-                  );
-                })}
+              <div>
+                <FloatingGuideBadge
+                  text={guideCopy.step2SelectClinic}
+                  testId="step2-clinic-guide"
+                />
               </div>
+
+              {/* 実在クリニック候補（取得成功時は先頭に安全サンドボックス安心バナーを表示し、Mock Clinic はフォールバック専用） */}
+              {(() => {
+                const rawClinics = searchResult?.clinics ?? [SANDBOX_CLINIC];
+                const realGoogleClinics =
+                  placesSource === 'google_places'
+                    ? rawClinics.filter((clinic) => !clinic.isSandbox)
+                    : [];
+                const hasRealGoogleClinics = realGoogleClinics.length > 0;
+                const visibleClinics = hasRealGoogleClinics
+                  ? realGoogleClinics
+                  : rawClinics.length > 0
+                    ? rawClinics
+                    : [SANDBOX_CLINIC];
+
+                return (
+                  <div
+                    id="step2-clinic-list"
+                    data-testid="step2-clinic-list"
+                    className="space-y-3"
+                  >
+                    {hasRealGoogleClinics && (
+                      <div
+                        role="status"
+                        data-testid="step2-safe-sandbox-banner"
+                        className="rounded-xl border border-voice/40 bg-voice-soft/80 px-3 py-2 text-[12px] font-bold leading-snug text-voice-strong"
+                      >
+                        {wizardCopy.safeSandboxBanner}
+                      </div>
+                    )}
+
+                    {visibleClinics.map((clinic, clinicIdx) => {
+                      const isLocalizedSandbox =
+                        Boolean(clinic.isSandbox) &&
+                        userLocale !== 'ja-JP' &&
+                        userLocale !== 'en-US';
+                      const displayName = isLocalizedSandbox
+                        ? wizardCopy.sandboxName
+                        : isNonJa && clinic.nameEn
+                          ? clinic.nameEn
+                          : clinic.name;
+                      const displayDepts = isLocalizedSandbox
+                        ? wizardCopy.sandboxDepts
+                        : isNonJa && clinic.departmentsEn
+                          ? clinic.departmentsEn
+                          : clinic.departments;
+                      const rawDisplayAddress = isLocalizedSandbox
+                        ? wizardCopy.sandboxAddress
+                        : isNonJa && clinic.addressEn
+                          ? clinic.addressEn
+                          : clinic.address;
+                      const displayAddress = isNonJa
+                        ? formatAddressFloorForLocale(rawDisplayAddress, userLocale)
+                        : rawDisplayAddress;
+                      const rawDisplayDistance = isLocalizedSandbox
+                        ? wizardCopy.sandboxDistance
+                        : isNonJa && clinic.distanceNoteEn
+                          ? clinic.distanceNoteEn
+                          : clinic.distanceNote;
+                      const displayDistance = dedupeProximityText(rawDisplayDistance);
+                      const rawDisplayReason = isLocalizedSandbox
+                        ? wizardCopy.sandboxReason
+                        : isNonJa && clinic.matchReasonEn
+                          ? clinic.matchReasonEn
+                          : clinic.matchReason;
+                      const displayReason = rawDisplayReason
+                        ? dedupeProximityText(rawDisplayReason)
+                        : rawDisplayReason;
+                      const displayHours =
+                        clinic.isSandbox && userLocale !== 'ja-JP'
+                          ? wizardCopy.sandboxHours
+                          : clinic.hours;
+                      const displayFeatures =
+                        clinic.isSandbox && userLocale !== 'ja-JP'
+                          ? wizardCopy.sandboxFeatures
+                          : clinic.features;
+                      const displayPhone =
+                        clinic.isSandbox && userLocale !== 'ja-JP' && clinic.phone
+                          ? `03-0000-0000 (${wizardCopy.noRealCallDetail})`
+                          : clinic.phone;
+                      const isPrimaryCard =
+                        Boolean(clinic.isSandbox) || (hasRealGoogleClinics && clinicIdx === 0);
+
+                      return (
+                        <div
+                          key={clinic.id}
+                          data-testid={
+                            clinic.isSandbox ? 'sandbox-clinic-card' : `clinic-card-${clinic.id}`
+                          }
+                          className={cx(
+                            'space-y-2.5 rounded-2xl border-2 p-4 transition-colors',
+                            clinic.isSandbox
+                              ? cx('border-voice bg-voice-soft/70 shadow-sm', spotlightCardClass('active'))
+                              : 'border-line-strong bg-surface',
+                          )}
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="space-y-1">
+                              {clinic.isSandbox && (
+                                <span className="inline-flex items-center gap-1 rounded-full bg-voice px-2.5 py-0.5 text-[11px] font-bold text-on-voice">
+                                  <Bot className="size-3" aria-hidden />
+                                  {wizardCopy.pinnedSandboxBadge}
+                                </span>
+                              )}
+                              <h2 className="text-[16px] font-bold leading-snug text-ink">
+                                {displayName}
+                              </h2>
+                            </div>
+                          </div>
+
+                          <p className="text-[12px] font-medium text-ink-2">
+                            {displayDepts.join(' / ')} ・ {displayDistance}
+                          </p>
+
+                          {/* 電話番号・住所・診察時間の明示表示 */}
+                          <div className="space-y-1 rounded-xl border border-line bg-canvas/80 px-3 py-2 text-[12px] text-ink-2">
+                            <p className="flex items-start gap-1.5">
+                              <MapPin className="mt-0.5 size-3.5 shrink-0 text-voice-strong" aria-hidden />
+                              <span className="select-text">
+                                <strong className="text-ink">{phase1Copy.addressLabel}:</strong>{' '}
+                                {displayAddress}
+                              </span>
+                            </p>
+                            <p className="flex items-start gap-1.5">
+                              <Clock className="mt-0.5 size-3.5 shrink-0 text-voice-strong" aria-hidden />
+                              <span className="select-text">
+                                <strong className="text-ink">{phase1Copy.hoursLabel}:</strong>{' '}
+                                {displayHours}
+                                {clinic.earliestSlotLabel ? ` · ${clinic.earliestSlotLabel}` : ''}
+                              </span>
+                            </p>
+                            {displayPhone && (
+                              <p
+                                className="flex items-start gap-1.5"
+                                data-testid={`clinic-phone-${clinic.id}`}
+                              >
+                                <Phone className="mt-0.5 size-3.5 shrink-0 text-voice-strong" aria-hidden />
+                                <span className="select-text">
+                                  <strong className="text-ink">{phase1Copy.phoneLabel}:</strong>{' '}
+                                  {displayPhone}
+                                </span>
+                              </p>
+                            )}
+                          </div>
+
+                          <div className="flex flex-wrap gap-1">
+                            {displayFeatures.map((feat) => (
+                              <span
+                                key={feat}
+                                className="rounded-md border border-line bg-canvas px-2 py-0.5 text-[11px] text-ink-2"
+                              >
+                                {feat}
+                              </span>
+                            ))}
+                          </div>
+                          <p className="text-[12px] leading-relaxed text-ink">{displayReason}</p>
+
+                          {/* 2段構成（flex-col）＋ SVGアイコン1個のみのクリニック選択ボタン */}
+                          <button
+                            type="button"
+                            data-testid={
+                              clinic.isSandbox
+                                ? 'select-sandbox-clinic-button'
+                                : `select-clinic-${clinic.id}`
+                            }
+                            onClick={() => applyClinicSelectionToStep3(clinic, searchResult)}
+                            className={buttonClass(
+                              isPrimaryCard ? 'primary' : 'secondary',
+                              'md',
+                              cx(
+                                'w-full flex-col gap-0.5 py-2.5 text-center',
+                                actionCueClass(isPrimaryCard),
+                              ),
+                            )}
+                          >
+                            <span className="inline-flex items-center justify-center gap-1.5 text-[14px] font-bold leading-snug">
+                              <span>
+                                {clinic.isSandbox
+                                  ? wizardCopy.selectSandboxMain
+                                  : wizardCopy.selectRegularMain}
+                              </span>
+                              <ArrowRight className="size-4 shrink-0" aria-hidden />
+                            </span>
+                            <span
+                              className={cx(
+                                'text-[11px] font-medium leading-tight',
+                                isPrimaryCard ? 'text-white/90' : 'text-ink-2',
+                              )}
+                            >
+                              {wizardCopy.selectClinicSub}
+                            </span>
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
             </div>
           </div>
         )}
 
         {/* ==================== Step 3: 発信前の最終確認＆よく使う文 ==================== */}
         {mode === 'wizard' && wizardStep === 3 && (
-          <div className="h-full overflow-y-auto" data-testid="wizard-step-3">
+          <div className="flex-1" data-testid="wizard-step-3">
             <div className="mx-auto flex w-full max-w-md flex-col gap-5 px-4 py-5">
               <Notice tone="neutral">{wizardCopy.preCallNotice}</Notice>
 
@@ -1517,26 +2312,58 @@ function EchoBridgeCareHomeContent() {
                   spotlightCardClass('active'),
                 )}
               >
-                {/* 連絡先クリニック名 */}
+                {/* 連絡先クリニック名（必須） */}
                 <div className="space-y-1.5">
-                  <label htmlFor="wizard-partner-name" className="block text-[14px] font-bold text-ink">
-                    {wizardCopy.partnerNameLabel}
+                  <label
+                    htmlFor="wizard-partner-name"
+                    className="flex flex-wrap items-center gap-2 text-[14px] font-bold text-ink"
+                  >
+                    <span>{wizardCopy.partnerNameLabel}</span>
+                    <FieldBadge required label={sharedCopy.requiredBadge} />
                   </label>
                   <input
                     id="wizard-partner-name"
                     type="text"
                     value={partnerName}
                     maxLength={MAX_PARTNER_NAME_LENGTH}
-                    onChange={(event) => setPartnerName(event.target.value)}
-                    className="min-h-11 w-full rounded-lg border border-line-strong bg-canvas px-3.5 text-[15px] text-ink focus:border-voice"
+                    aria-invalid={step3Errors.partnerName || undefined}
+                    onChange={(event) => {
+                      const val = event.target.value;
+                      setPartnerName(val);
+                      if (val.trim()) {
+                        setStep3Errors((prev) =>
+                          prev.partnerName ? { ...prev, partnerName: false } : prev,
+                        );
+                        setValidationToast(null);
+                      }
+                    }}
+                    className={cx(
+                      'min-h-11 w-full rounded-lg border bg-canvas px-3.5 text-base text-ink select-text focus:border-voice',
+                      step3Errors.partnerName
+                        ? 'border-danger ring-1 ring-danger/30'
+                        : 'border-line-strong',
+                    )}
                   />
+                  {step3Errors.partnerName && (
+                    <p
+                      role="alert"
+                      data-testid="step3-partner-error"
+                      className="text-[13px] font-bold text-danger"
+                    >
+                      {wizardCopy.step3PartnerError}
+                    </p>
+                  )}
                 </div>
 
-                {/* 最初に伝える用件（自動生成＋編集可能・重複付与なし） */}
+                {/* 最初に伝える用件（必須：自動生成＋編集可能） */}
                 <div className="space-y-1.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <label htmlFor="wizard-intent" className="text-[14px] font-bold text-ink">
-                      {wizardCopy.openingMsgLabel}
+                    <label
+                      htmlFor="wizard-intent"
+                      className="flex flex-wrap items-center gap-2 text-[14px] font-bold text-ink"
+                    >
+                      <span>{wizardCopy.openingMsgLabel}</span>
+                      <FieldBadge required label={sharedCopy.requiredBadge} />
                     </label>
                     <div className="flex flex-wrap items-center gap-1.5">
                       <button
@@ -1567,10 +2394,7 @@ function EchoBridgeCareHomeContent() {
                         className={buttonClass(
                           'accent',
                           'md',
-                          cx(
-                            'min-h-8 shrink-0 px-2.5 py-1 text-[12px] whitespace-nowrap',
-                            actionCueClass(!intent.trim()),
-                          ),
+                          'min-h-8 shrink-0 px-2.5 py-1 text-[12px] whitespace-nowrap',
                         )}
                       >
                         <Wand2 className="size-3.5 shrink-0" aria-hidden />
@@ -1583,10 +2407,52 @@ function EchoBridgeCareHomeContent() {
                     rows={4}
                     value={intent}
                     maxLength={MAX_PATIENT_TEXT_LENGTH}
-                    onChange={(event) => setIntent(event.target.value)}
+                    aria-invalid={step3Errors.intent || undefined}
+                    onChange={(event) => {
+                      const val = event.target.value;
+                      setHasManuallyEditedIntent(true);
+                      setIntent(val);
+                      if (val.trim()) {
+                        setStep3Errors((prev) =>
+                          prev.intent ? { ...prev, intent: false } : prev,
+                        );
+                        setValidationToast(null);
+                      }
+                    }}
                     placeholder={wizardCopy.openingMsgPlaceholder}
-                    className="w-full resize-none rounded-lg border border-line-strong bg-canvas px-3.5 py-2.5 text-[15px] leading-relaxed text-ink focus:border-voice"
+                    className={cx(
+                      'w-full resize-none rounded-lg border bg-canvas px-3.5 py-2.5 text-base leading-relaxed text-ink select-text focus:border-voice',
+                      step3Errors.intent
+                        ? 'border-danger ring-1 ring-danger/30'
+                        : 'border-line-strong',
+                    )}
                   />
+                  {intent.length > 0 && (
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        data-testid="step3-clear-intent-button"
+                        onClick={() => {
+                          triggerHaptic('tap');
+                          setHasManuallyEditedIntent(true);
+                          setIntent('');
+                        }}
+                        className="inline-flex min-h-8 items-center gap-1 rounded-md border border-line bg-canvas px-2.5 py-1 text-[12px] font-bold text-ink-2 hover:border-line-strong hover:text-ink"
+                      >
+                        <X className="size-3.5 shrink-0" aria-hidden />
+                        <span>{sharedCopy.clearInputBtn}</span>
+                      </button>
+                    </div>
+                  )}
+                  {step3Errors.intent && (
+                    <p
+                      role="alert"
+                      data-testid="step3-intent-error"
+                      className="text-[13px] font-bold text-danger"
+                    >
+                      {wizardCopy.step3IntentError}
+                    </p>
+                  )}
                 </div>
 
                 {/* 日本語読み上げプレビュー（病院受付への読み上げは常に日本語 ja-JP） */}
@@ -1637,27 +2503,24 @@ function EchoBridgeCareHomeContent() {
                   </div>
                 </div>
 
-                {Boolean(intent.trim()) && (
-                  <FloatingGuideBadge
-                    text={guideCopy.step3StartCall}
-                    testId="step3-call-guide"
-                  />
+                {isStep3Valid && (
+                  <div>
+                    <FloatingGuideBadge
+                      text={guideCopy.step3StartCall}
+                      testId="step3-call-guide"
+                    />
+                  </div>
                 )}
 
                 {/* Step 4 通話開始ボタン */}
                 <button
                   type="button"
                   data-testid="wizard-step3-start-call"
-                  disabled={!intent.trim()}
-                  onClick={() => {
-                    triggerHaptic('step');
-                    commitPendingCustomPhrase(userLanguage, userLocale);
-                    setWizardStep(4);
-                  }}
+                  onClick={handleStartStep4Call}
                   className={buttonClass(
                     'primary',
                     'lg',
-                    cx('w-full', actionCueClass(Boolean(intent.trim()))),
+                    cx('w-full', actionCueClass(isStep3Valid)),
                   )}
                 >
                   <Bot className="size-5 shrink-0" aria-hidden />
@@ -1665,7 +2528,7 @@ function EchoBridgeCareHomeContent() {
                 </button>
               </div>
 
-              {/* 折りたたみアコーディオン：よく使う文の登録（任意） */}
+              {/* 折りたたみアコーディオン：よく使う文の登録（任意バッジ付き） */}
               <CustomPhrasesSection mode="setup" prominentConfirm />
             </div>
           </div>
@@ -1673,27 +2536,20 @@ function EchoBridgeCareHomeContent() {
 
         {/* ==================== Step 4: AI模擬クリニック通話＆予約完了アクション ==================== */}
         {mode === 'wizard' && wizardStep === 4 && (
-          <div className="h-full" data-testid="wizard-step-4">
+          <div className="flex min-h-0 flex-1 flex-col" data-testid="wizard-step-4">
             <SandboxCallView
-              intent={
-                intent.trim() ||
-                buildWizardOpeningMessage({
-                  symptoms,
-                  department: preferredDepartment,
-                  preferredSlots,
-                  lang: userLanguage,
-                  locale: userLocale,
-                })
-              }
+              intent={intent.trim()}
+              japaneseGreeting={japaneseGreetingPreview ?? undefined}
               voice={voice}
               clinic={selectedClinic}
+              clinicName={partnerName.trim() || resolveDisplayClinicName(selectedClinic)}
               symptomsMemo={symptoms.trim() || intent.trim()}
               preferredSlots={preferredSlots}
               departmentLabel={resolvedDepartmentLabel}
               originLocation={usingGpsLocation ? '' : originLocation}
               onAiMeta={setLastAiMeta}
+              onPhaseChange={setSandboxPhase}
               onExit={handleExitWizardToHub}
-              onOpenStep5Simulation={handleOpenStep5Simulation}
             />
           </div>
         )}

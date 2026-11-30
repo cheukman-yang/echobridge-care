@@ -1,11 +1,11 @@
 "use client";
 
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowLeft,
   ArrowRight,
   Camera,
-  CheckCircle2,
   FileCheck2,
   LoaderCircle,
   PhoneCall,
@@ -15,25 +15,40 @@ import {
   Sparkles,
   Trash2,
   Wand2,
+  X,
 } from 'lucide-react';
 import { useUserLanguage } from '@/contexts/UserLanguageContext';
+import { useCareVoiceInput } from '@/hooks/useCareVoiceInput';
+import type { AiMeta } from '@/lib/aiMeta';
+import { appendVoiceTranscript } from '@/lib/careSpeech';
 import { triggerHaptic } from '@/lib/haptics';
+import { OfficialProtocolLinks } from './OfficialProtocolLinks';
+import { ValidationToast, focusAndScrollToElement } from './ValidationToast';
+import { VoiceInputButton } from './VoiceInputButton';
 import {
   CARE_EXAMPLES_5,
   DEPARTMENT_LABELS_5,
   getLocalePreset,
   getPhase1Copy,
 } from '@/lib/i18n';
-import { getGuideCoachCopy } from '@/lib/multilingual6Copy';
-import { CLIENT_QUICK_SYMPTOM_TAGS } from '@/lib/triage/types';
+import {
+  getGuideCoachCopy,
+  getSharedUiCopy,
+  getVoiceInputUiCopy,
+} from '@/lib/multilingual6Copy';
+import {
+  CLIENT_QUICK_SYMPTOM_TAGS,
+  FDMA_PROTOCOL_OFFICIAL_SOURCE_JA,
+} from '@/lib/triage/types';
 import type {
+  PhoneTriageCategory,
   SymptomCode,
   TriageEvaluationResult,
   TriageQaItem,
 } from '@/lib/triage/types';
 import type { SupportedLocale } from '@/lib/userLanguage';
 import { FloatingGuideBadge } from './FloatingGuideBadge';
-import { Notice, actionCueClass, buttonClass, cx, spotlightCardClass } from './ui';
+import { FieldBadge, Notice, actionCueClass, buttonClass, cx, spotlightCardClass } from './ui';
 
 export interface Step0ProceedPayload {
   triage: TriageEvaluationResult;
@@ -42,8 +57,11 @@ export interface Step0ProceedPayload {
 
 interface Step0TriageViewProps {
   initialSymptoms?: string;
+  onAiMeta?: (ai: AiMeta) => void;
   onProceedToStep1: (payload: Step0ProceedPayload) => void;
 }
+
+type FollowUpChoice = 'yes' | 'no' | 'unsure';
 
 /**
  * 通信断絶時でも Step 0 の安全判定が決して止まらないクライアント側フォールバック。
@@ -63,12 +81,32 @@ function buildClientEmergencyOrStandardFallback(params: {
       lower,
     );
 
+  const isOrthoTrauma =
+    selectedTags.includes('orthopedic_trauma') ||
+    /整形外科|骨|折った|折れた|骨折|ひび|捻挫|ねんざ|打撲|打ち身|脱臼|怪我|けが|ケガ|切り傷|やけど|火傷|歩けない|立てない|腰痛|腰が痛|関節|膝が痛|足首|fracture|broken|sprain|bruise|dislocation|can(?:'|’)?t walk|joint pain|back pain|扭伤|挫伤|拗柴|撞親|整親|골절|뼈|부러|삠|타박상|entorse|blessure/i.test(
+      lower,
+    );
+
+  const isEye =
+    selectedTags.includes('eye_symptom') ||
+    /眼科|目の痛み|目が痛|目が赤|目がかゆ|充血|目やに|ものもらい|かすみ目|eye pain|red eye|blurry vision|眼痛|眼红|眼紅|눈 통증|충혈|douleur oculaire|œil rouge/i.test(
+      lower,
+    );
+
   const isSkin =
     selectedTags.includes('rash') ||
     hasImage ||
     /発疹|赤み|かゆみ|rash|redness|éruption|rougeur|红疹|皮疹|紅疹|발진/.test(lower);
 
-  const deptChoice = isEmergency ? 'internal' : isSkin ? 'dermatology' : 'internal';
+  const deptChoice = isEmergency
+    ? 'internal'
+    : isOrthoTrauma
+    ? 'orthopedics'
+    : isEye
+    ? 'ophthalmology'
+    : isSkin
+    ? 'dermatology'
+    : 'internal';
   const deptJa = isEmergency
     ? '救急外来（循環器・救急科）'
     : DEPARTMENT_LABELS_5[deptChoice]['ja-JP'];
@@ -86,17 +124,77 @@ function buildClientEmergencyOrStandardFallback(params: {
 
   const code: SymptomCode = isEmergency
     ? 'chest_pain'
+    : isOrthoTrauma
+    ? 'orthopedic_trauma'
+    : isEye
+    ? 'eye_symptom'
     : isSkin
     ? 'rash'
     : 'fever_mild';
-  const protocolId = isEmergency
-    ? 'FDMA-EM-001'
+  const guideSymptomRef = isEmergency
+    ? '症候8「胸が痛い（成人）」'
+    : isOrthoTrauma
+    ? '症候39「手足・顔面のけが（成人・小児）」・症候22「腰が痛い（成人）」'
+    : isEye
+    ? '症候29「目が痛い（成人・小児）」・症候30「目が赤い（成人・小児）」'
     : isSkin
-    ? 'MHLW-7119-104'
-    : 'MHLW-7119-101';
-  const protocolSource = isEmergency
-    ? '総務省消防庁『救急車利用マニュアル』 / FDMA Ambulance Guide'
-    : '厚生労働省・総務省消防庁『#7119 緊急度判定プロトコル』';
+    ? '症候14「発疹（成人）」'
+    : '症候13「発熱（成人）」';
+  const phoneSymptomRef = isEmergency
+    ? '症候8「胸が痛い（成人）」'
+    : isOrthoTrauma
+    ? '症候58「外傷および熱傷の応急処置（成人・小児）」・症候12「腰・背中が痛い（成人）」'
+    : isEye
+    ? '症候38「眼の症状（成人・小児）」'
+    : isSkin
+    ? '症候15「発疹（成人）」・症候36「かゆみ（成人・小児）」'
+    : '症候14「発熱（成人）」';
+  const phoneCategory: PhoneTriageCategory = isEmergency ? 'A' : 'non-A';
+
+  const classificationByLocale: Record<SupportedLocale, string> = isEmergency
+    ? {
+        'ja-JP': '症候8「胸が痛い（成人）」（Aカテゴリ）',
+        'en-US': 'Symptom #8 "Chest Pain (Adult)" (Category A)',
+        'cmn-Hans-CN': '症候8“胸痛（成人）”（电话咨询 A类）',
+        'yue-Hant-HK': '症候8「心口痛（成人）」（電話諮詢 A類）',
+        'ko-KR': '증후 8 「흉통(성인)」 (A카테고리)',
+        'fr-FR': 'Symptôme n°8 « Douleur thoracique (Adulte) » (Catégorie A)',
+      }
+    : isOrthoTrauma
+    ? {
+        'ja-JP': '受診ガイド 症候39・22 / 電話相談 症候58「手足のけが・骨折疑い・外傷・腰痛」',
+        'en-US': 'Guide #39/#22 / Phone #58 "Limb Injury, Suspected Fracture, Trauma & Back Pain"',
+        'cmn-Hans-CN': '就诊指南 症候39・22 / 电话咨询 症候58“四肢外伤・疑似骨折・扭伤与腰痛”',
+        'yue-Hant-HK': '求診指南 症候39・22 / 電話諮詢 症候58「手腳外傷・懷疑骨折・拗柴與腰痛」',
+        'ko-KR': '수진가이드 증후 39·22 / 전화상담 증후 58 「사지 외상·골절 의심·염좌·요통」',
+        'fr-FR': 'Guide n°39/22 / Tél. n°58 « Traumatisme des membres, suspicion de fracture & lombalgie »',
+      }
+    : isEye
+    ? {
+        'ja-JP': '受診ガイド 症候29・30 / 電話相談 症候38「目の痛み・充血」',
+        'en-US': 'Guide #29/#30 / Phone #38 "Eye Pain & Redness"',
+        'cmn-Hans-CN': '就诊指南 症候29・30 / 电话咨询 症候38“眼痛・眼红”',
+        'yue-Hant-HK': '求診指南 症候29・30 / 電話諮詢 症候38「眼痛・眼紅」',
+        'ko-KR': '수진가이드 증후 29·30 / 전화상담 증후 38 「눈 통증 · 충혈」',
+        'fr-FR': 'Guide n°29/30 / Tél. n°38 « Douleur oculaire & rougeur »',
+      }
+    : isSkin
+    ? {
+        'ja-JP': '受診ガイド 症候14 / 電話相談 症候15「発疹（成人）」・症候36「かゆみ」',
+        'en-US': 'Guide #14 / Phone #15 "Rash (Adult)" · #36 "Itching"',
+        'cmn-Hans-CN': '就诊指南 症候14 / 电话咨询 症候15“皮疹”・症候36“瘙痒”',
+        'yue-Hant-HK': '求診指南 症候14 / 電話諮詢 症候15「出疹」・症候36「痕癢」',
+        'ko-KR': '수진가이드 증후 14 / 전화상담 증후 15 「발진」 · 증후 36 「가려움」',
+        'fr-FR': 'Guide n°14 / Tél. n°15 « Éruption » · n°36 « Démangeaisons »',
+      }
+    : {
+        'ja-JP': '受診ガイド 症候13 / 電話相談 症候14「発熱（成人）」',
+        'en-US': 'Guide #13 / Phone #14 "Fever (Adult)"',
+        'cmn-Hans-CN': '就诊指南 症候13 / 电话咨询 症候14“发热（成人）”',
+        'yue-Hant-HK': '求診指南 症候13 / 電話諮詢 症候14「發燒（成人）」',
+        'ko-KR': '수진가이드 증후 13 / 전화상담 증후 14 「발열(성인)」',
+        'fr-FR': 'Guide n°13 / Tél. n°14 « Fièvre (Adulte) »',
+      };
 
   const hasKana = /[\u3040-\u30ff]/.test(symptomsText);
   const memoJa =
@@ -104,6 +202,10 @@ function buildClientEmergencyOrStandardFallback(params: {
       ? `患者申告症状：${symptomsText.trim()}`
       : isEmergency
       ? '激しい胸痛・呼吸苦の申告あり'
+      : isOrthoTrauma
+      ? '外傷・骨折疑い等に関する受診相談'
+      : isEye
+      ? '目の症状に関する受診相談'
       : isSkin
       ? '皮膚症状・添付画像による受診相談'
       : '発熱・体調不良に関する受診相談';
@@ -165,16 +267,28 @@ function buildClientEmergencyOrStandardFallback(params: {
     grounded_protocols: [
       {
         symptom_code: code,
-        protocol_id: protocolId,
-        protocol_source: protocolSource,
-        urgency_level: isEmergency ? 'EMERGENCY' : 'STANDARD',
+        protocol_source: FDMA_PROTOCOL_OFFICIAL_SOURCE_JA,
+        guide_symptom_ref: guideSymptomRef,
+        phone_symptom_ref: phoneSymptomRef,
+        phone_category: phoneCategory,
+        symptom_classification_ja: classificationByLocale['ja-JP'],
+        symptom_classification_user: classificationByLocale[userLocale],
+        urgency_level: isEmergency ? 'EMERGENCY' : isOrthoTrauma ? 'URGENT' : 'STANDARD',
         is_red_flag: isEmergency,
-        label_ja: isEmergency ? '激しい胸痛・呼吸苦' : '一般外来受診相談',
+        label_ja: isEmergency
+          ? '激しい胸痛・呼吸苦'
+          : isOrthoTrauma
+          ? '骨折・外傷の疑い・関節痛・腰痛'
+          : isEye
+          ? '目の痛み・充血'
+          : '一般外来受診相談',
         label_user: isEmergency ? emergencyLabelByLocale[userLocale] : deptUser,
         recommended_department_ja: deptJa,
         recommended_department_user: deptUser,
         action_guide_ja: isEmergency
           ? '直ちに119番で救急車を要請してください。'
+          : isOrthoTrauma
+          ? '骨折・歩行困難の疑いがある場合は患部を無理に動かさず固定し、早急に整形外科をご受診ください。'
           : '推奨診療科のクリニックを予約して受診してください。',
         action_guide_user: actionGuideByLocale[userLocale],
       },
@@ -184,7 +298,7 @@ function buildClientEmergencyOrStandardFallback(params: {
       ? {
           japaneseText: `【救急要請・周囲の方へ】急病のため 119番（救急車）の要請をお願いします。\n【申告メモ】${memoJa}`,
           patientText: `${emergencyPatientCardPrefix[userLocale]}\n${symptomsText.trim()}`,
-          protocolIds: [protocolId],
+          symptomClassifications: [classificationByLocale[userLocale]],
         }
       : null,
     disclaimer_ja:
@@ -196,12 +310,15 @@ function buildClientEmergencyOrStandardFallback(params: {
 
 export function Step0TriageView({
   initialSymptoms = '',
+  onAiMeta,
   onProceedToStep1,
 }: Step0TriageViewProps) {
   const { userLocale } = useUserLanguage();
   const copy = getPhase1Copy(userLocale);
+  const sharedCopy = getSharedUiCopy(userLocale);
   const localePreset = getLocalePreset(userLocale);
   const guideCopy = getGuideCoachCopy(userLocale);
+  const voiceCopy = getVoiceInputUiCopy(userLocale);
 
   const [symptomsText, setSymptomsText] = useState(initialSymptoms);
   const [selectedTags, setSelectedTags] = useState<SymptomCode[]>([]);
@@ -210,17 +327,54 @@ export function Step0TriageView({
   const [imageFileName, setImageFileName] = useState<string>('');
 
   const [isEvaluating, setIsEvaluating] = useState(false);
+  const [validationError, setValidationError] = useState(false);
+  const [validationToast, setValidationToast] = useState<string | null>(null);
   const [triageResult, setTriageResult] = useState<TriageEvaluationResult | null>(null);
+  const [followUpChoices, setFollowUpChoices] = useState<
+    [FollowUpChoice | null, FollowUpChoice | null]
+  >([null, null]);
   const [followUpAnswers, setFollowUpAnswers] = useState<[string, string]>(['', '']);
   const [qaSubmitted, setQaSubmitted] = useState(false);
 
+  const voiceInput = useCareVoiceInput({
+    lang: userLocale,
+    uiLocale: userLocale,
+    disabled: isEvaluating,
+    onTranscript: (text) => {
+      setSymptomsText((prev) => appendVoiceTranscript(prev, text, 500));
+      setValidationError(false);
+      setValidationToast(null);
+    },
+  });
+
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!triageResult) return;
+    if (scrollContainerRef.current) {
+      if (typeof scrollContainerRef.current.scrollTo === 'function') {
+        scrollContainerRef.current.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+      scrollContainerRef.current.scrollTop = 0;
+    }
+    if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  }, [triageResult]);
 
   const toggleQuickTag = (code: SymptomCode) => {
     triggerHaptic('tap');
-    setSelectedTags((prev) =>
-      prev.includes(code) ? prev.filter((item) => item !== code) : [...prev, code],
-    );
+    setSelectedTags((prev) => {
+      const next = prev.includes(code)
+        ? prev.filter((item) => item !== code)
+        : [...prev, code];
+      if (next.length > 0) {
+        setValidationError(false);
+        setValidationToast(null);
+      }
+      return next;
+    });
   };
 
   const handleFillStandardExample = () => {
@@ -228,7 +382,11 @@ export function Step0TriageView({
     const ex = CARE_EXAMPLES_5[userLocale];
     setSymptomsText(ex.symptoms);
     setSelectedTags(['fever_mild', 'sore_throat', 'rash']);
+    setValidationError(false);
+    setValidationToast(null);
     setTriageResult(null);
+    setFollowUpChoices([null, null]);
+    setFollowUpAnswers(['', '']);
     setQaSubmitted(false);
   };
 
@@ -237,7 +395,11 @@ export function Step0TriageView({
     const ex = CARE_EXAMPLES_5[userLocale];
     setSymptomsText(ex.emergencySymptoms);
     setSelectedTags(['chest_pain', 'dyspnea']);
+    setValidationError(false);
+    setValidationToast(null);
     setTriageResult(null);
+    setFollowUpChoices([null, null]);
+    setFollowUpAnswers(['', '']);
     setQaSubmitted(false);
   };
 
@@ -265,7 +427,20 @@ export function Step0TriageView({
   };
 
   const runTriageEvaluation = async (qaHistory: readonly TriageQaItem[] = []) => {
-    if (!symptomsText.trim() && selectedTags.length === 0 && !imageDataUrl) return;
+    if (!symptomsText.trim() && selectedTags.length === 0) {
+      triggerHaptic('alert');
+      setValidationError(true);
+      setValidationToast(sharedCopy.missingRequiredToast([sharedCopy.requiredFieldNames.symptoms]));
+      focusAndScrollToElement(document.getElementById('step0-symptoms-input'));
+      return;
+    }
+    setValidationError(false);
+    setValidationToast(null);
+    if (qaHistory.length === 0) {
+      setFollowUpChoices([null, null]);
+      setFollowUpAnswers(['', '']);
+      setQaSubmitted(false);
+    }
     setIsEvaluating(true);
     try {
       const response = await fetch('/api/triage', {
@@ -289,6 +464,7 @@ export function Step0TriageView({
         Array.isArray(data.grounded_protocols)
       ) {
         const resolved = data as TriageEvaluationResult;
+        onAiMeta?.(resolved.ai);
         if (resolved.is_red_flag || resolved.urgency_level === 'EMERGENCY') {
           triggerHaptic('alert');
         } else {
@@ -305,6 +481,7 @@ export function Step0TriageView({
         hasImage: Boolean(imageDataUrl),
         userLocale,
       });
+      onAiMeta?.(fb.ai);
       if (fb.is_red_flag || fb.urgency_level === 'EMERGENCY') {
         triggerHaptic('alert');
       } else {
@@ -316,13 +493,42 @@ export function Step0TriageView({
     }
   };
 
+  const getFollowUpChoiceLabel = (choice: FollowUpChoice): string => {
+    if (choice === 'yes') return copy.step0FollowUpYes;
+    if (choice === 'no') return copy.step0FollowUpNo;
+    return copy.step0FollowUpUnsure;
+  };
+
+  const toggleFollowUpChoice = (idx: 0 | 1, choice: FollowUpChoice) => {
+    triggerHaptic('tap');
+    setFollowUpChoices((prev) => {
+      const nextValue = prev[idx] === choice ? null : choice;
+      return idx === 0 ? [nextValue, prev[1]] : [prev[0], nextValue];
+    });
+  };
+
   const handleSubmitFollowUp = async () => {
     if (!triageResult) return;
+    const isCjkLocale =
+      userLocale === 'ja-JP' || userLocale === 'cmn-Hans-CN' || userLocale === 'yue-Hant-HK';
     const qaItems: TriageQaItem[] = triageResult.follow_up_questions
-      .map((q, idx) => ({
-        question: q,
-        answer: (followUpAnswers[idx as 0 | 1] ?? '').trim(),
-      }))
+      .slice(0, 2)
+      .map((q, idx) => {
+        const slot = idx as 0 | 1;
+        const choice = followUpChoices[slot];
+        const note = (followUpAnswers[slot] ?? '').trim();
+        const choiceLabel = choice ? getFollowUpChoiceLabel(choice) : '';
+        const combinedAnswer =
+          choiceLabel && note
+            ? isCjkLocale
+              ? `${choiceLabel}、${note}`
+              : `${choiceLabel}, ${note}`
+            : choiceLabel || note;
+        return {
+          question: q,
+          answer: combinedAnswer,
+        };
+      })
       .filter((item) => item.answer.length > 0);
     setQaSubmitted(true);
     await runTriageEvaluation(qaItems);
@@ -339,225 +545,315 @@ export function Step0TriageView({
     });
   };
 
-  const hasAnyInput =
-    Boolean(symptomsText.trim()) || selectedTags.length > 0 || Boolean(imageDataUrl);
+  const handleReturnToEditInputs = () => {
+    triggerHaptic('tap');
+    setTriageResult(null);
+    setFollowUpChoices([null, null]);
+    setFollowUpAnswers(['', '']);
+    setQaSubmitted(false);
+  };
+
+  const hasRequiredSymptomInput = Boolean(symptomsText.trim()) || selectedTags.length > 0;
   const isEmergency =
     Boolean(triageResult) &&
     (triageResult!.is_red_flag || triageResult!.urgency_level === 'EMERGENCY');
 
   return (
-    <div className="h-full overflow-y-auto" data-testid="wizard-step-0">
+    <div ref={scrollContainerRef} className="flex-1" data-testid="wizard-step-0">
+      <ValidationToast
+        message={validationToast}
+        onDismiss={() => setValidationToast(null)}
+        testId="step0-validation-toast"
+      />
       <div className="mx-auto flex w-full max-w-md flex-col gap-4 px-4 py-5">
         {/* Step 0 見出し（症状トリアージ専用） */}
         <div className="space-y-1.5">
-          <span className="inline-flex items-center gap-1.5 rounded-full bg-voice-soft px-3 py-1 text-[11px] font-bold text-voice-strong">
-            <ShieldCheck className="size-3.5 shrink-0" aria-hidden />
-            <span>
-              {localePreset.flag} {localePreset.nativeName} · Hybrid Grounded Triage
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-voice-soft px-3 py-1 text-[11px] font-bold text-voice-strong">
+              <ShieldCheck className="size-3.5 shrink-0" aria-hidden />
+              <span>
+                {localePreset.flag} {localePreset.nativeName} · {copy.step0ModeBadgeSuffix}
+              </span>
             </span>
-          </span>
+
+            {triageResult && (
+              <button
+                type="button"
+                data-testid="step0-edit-symptoms-button"
+                onClick={handleReturnToEditInputs}
+                className={buttonClass(
+                  'secondary',
+                  'md',
+                  'min-h-8 px-2.5 py-1 text-[12px] whitespace-nowrap',
+                )}
+              >
+                <ArrowLeft className="size-3.5 shrink-0" aria-hidden />
+                <span>{copy.step0EditInputsBtn}</span>
+              </button>
+            )}
+          </div>
           <h1 className="text-[20px] font-bold leading-snug text-ink">{copy.step0Heading}</h1>
           <p className="text-[13px] leading-relaxed text-ink-2">{copy.step0Subheading}</p>
         </div>
 
-        {/* ステージ 1（未入力時）：症状入力・サンプル入力へ誘導 */}
-        {!hasAnyInput && (
-          <div>
-            <FloatingGuideBadge
-              text={guideCopy.step0EnterSymptoms}
-              testId="step0-floating-guide"
-            />
-          </div>
-        )}
-
-        {/* ワンタップ検証ボタン（通常外来例 / 緊急レッドフラッグ例） */}
-        <div className="flex flex-wrap gap-2">
-          <button
-            type="button"
-            data-testid="step0-fill-standard-button"
-            onClick={handleFillStandardExample}
-            className={buttonClass(
-              'accent',
-              'md',
-              cx('min-h-9 px-3 py-1.5 text-[12px]', actionCueClass(!hasAnyInput)),
+        {/* ==================== 入力画面（判定結果が出る前のみ表示） ==================== */}
+        {!triageResult && (
+          <>
+            {/* 各画面1箇所のガイドポップアップ（操作開始時に自動で消える） */}
+            {!hasRequiredSymptomInput && (
+              <div>
+                <FloatingGuideBadge
+                  text={guideCopy.step0EnterSymptoms}
+                  testId="step0-floating-guide"
+                />
+              </div>
             )}
-          >
-            <Wand2 className="size-3.5 shrink-0" aria-hidden />
-            <span>{copy.step0FillStandardBtn}</span>
-          </button>
-          <button
-            type="button"
-            data-testid="step0-fill-emergency-button"
-            onClick={handleFillEmergencyExample}
-            className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-danger/60 bg-danger-soft px-3 py-1.5 text-[12px] font-bold text-danger transition-colors hover:bg-danger hover:text-white"
-          >
-            <AlertTriangle className="size-3.5 shrink-0" aria-hidden />
-            <span>{copy.step0FillEmergencyBtn}</span>
-          </button>
-        </div>
 
-        {/* 1. 症状テキスト入力 ＆ クイック症状タグ */}
-        <section
-          className={cx(
-            'space-y-3 rounded-xl border border-line bg-surface p-4',
-            spotlightCardClass(!triageResult ? 'active' : 'muted'),
-          )}
-        >
-          <div className="space-y-1.5">
-            <label
-              htmlFor="step0-symptoms-input"
-              className="block text-[14px] font-bold text-ink"
+            {/* 1. 症状テキスト入力 ＆ クイック症状タグ（必須） */}
+            <section
+              className={cx(
+                'space-y-3 rounded-xl border bg-surface p-4',
+                validationError
+                  ? 'border-danger ring-2 ring-danger/25'
+                  : cx('border-line', spotlightCardClass(!hasRequiredSymptomInput ? 'active' : 'default')),
+              )}
             >
-              {copy.step0SymptomsLabel}
-            </label>
-            <textarea
-              id="step0-symptoms-input"
-              data-testid="step0-symptoms-input"
-              rows={3}
-              value={symptomsText}
-              maxLength={500}
-              onChange={(e) => setSymptomsText(e.target.value)}
-              placeholder={copy.step0SymptomsPlaceholder}
-              className="w-full resize-none rounded-lg border border-line-strong bg-canvas px-3 py-2 text-[14px] leading-relaxed text-ink placeholder:text-ink-2/70 focus:border-voice"
-            />
-          </div>
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label
+                    htmlFor="step0-symptoms-input"
+                    className="flex flex-wrap items-center gap-2 text-[14px] font-bold text-ink"
+                  >
+                    <span>{copy.step0SymptomsLabel}</span>
+                    <FieldBadge required label={sharedCopy.requiredBadge} />
+                  </label>
+                  <VoiceInputButton
+                    testId="step0-voice-input-button"
+                    status={voiceInput.status}
+                    uiLocale={userLocale}
+                    disabled={isEvaluating}
+                    compact
+                    {...voiceInput.buttonHandlers}
+                  />
+                </div>
 
-          <div className="space-y-1.5">
-            <p className="text-[12px] font-bold text-ink-2">{copy.step0QuickTagsLabel}</p>
-            <div className="flex flex-wrap gap-1.5" data-testid="step0-quick-tags">
-              {CLIENT_QUICK_SYMPTOM_TAGS.map((tag) => {
-                const selected = selectedTags.includes(tag.code);
-                return (
+                {/* ワンタップ検証ボタン（通常外来例 / 緊急レッドフラッグ例） */}
+                <div className="flex flex-wrap gap-2">
                   <button
-                    key={tag.code}
                     type="button"
-                    aria-pressed={selected}
-                    data-testid={`step0-tag-${tag.code}`}
-                    onClick={() => toggleQuickTag(tag.code)}
+                    data-testid="step0-fill-standard-button"
+                    onClick={handleFillStandardExample}
+                    className={buttonClass('accent', 'md', 'min-h-9 px-3 py-1.5 text-[12px]')}
+                  >
+                    <Wand2 className="size-3.5 shrink-0" aria-hidden />
+                    <span>{copy.step0FillStandardBtn}</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="step0-fill-emergency-button"
+                    onClick={handleFillEmergencyExample}
+                    className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-danger/60 bg-danger-soft px-3 py-1.5 text-[12px] font-bold text-danger transition-colors hover:bg-danger hover:text-white"
+                  >
+                    <AlertTriangle className="size-3.5 shrink-0" aria-hidden />
+                    <span>{copy.step0FillEmergencyBtn}</span>
+                  </button>
+                </div>
+
+                <textarea
+                  id="step0-symptoms-input"
+                  data-testid="step0-symptoms-input"
+                  rows={3}
+                  value={symptomsText}
+                  maxLength={500}
+                  aria-invalid={validationError || undefined}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    setSymptomsText(nextVal);
+                    if (nextVal.trim()) {
+                      setValidationError(false);
+                      setValidationToast(null);
+                    }
+                  }}
+                  placeholder={copy.step0SymptomsPlaceholder}
+                  className={cx(
+                    'w-full resize-none rounded-lg border bg-canvas px-3 py-2 text-base leading-relaxed text-ink select-text placeholder:text-ink-2/70 focus:border-voice',
+                    validationError ? 'border-danger ring-1 ring-danger/30' : 'border-line-strong',
+                  )}
+                />
+                {symptomsText.length > 0 && (
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      data-testid="step0-clear-symptoms-button"
+                      onClick={() => {
+                        triggerHaptic('tap');
+                        setSymptomsText('');
+                      }}
+                      className="inline-flex min-h-8 items-center gap-1 rounded-md border border-line bg-canvas px-2.5 py-1 text-[12px] font-bold text-ink-2 hover:border-line-strong hover:text-ink"
+                    >
+                      <X className="size-3.5 shrink-0" aria-hidden />
+                      <span>{sharedCopy.clearInputBtn}</span>
+                    </button>
+                  </div>
+                )}
+                {(voiceInput.isRecording || voiceInput.isTranscribing || voiceInput.notice) && (
+                  <p
+                    role="status"
+                    aria-live="polite"
+                    data-testid="step0-voice-notice"
                     className={cx(
-                      'rounded-full border px-2.5 py-1 text-[12px] font-bold transition-colors',
-                      selected
-                        ? tag.isRedFlag
-                          ? 'border-danger bg-danger text-white'
-                          : 'border-voice bg-voice text-on-voice'
-                        : tag.isRedFlag
-                        ? 'border-danger/50 bg-danger-soft/60 text-danger hover:border-danger'
-                        : 'border-line-strong bg-canvas text-ink hover:border-voice',
+                      'flex items-center gap-1.5 text-[12px] font-medium',
+                      voiceInput.isRecording ? 'text-danger' : 'text-ink-2',
                     )}
                   >
-                    {tag.label[userLocale]}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        </section>
-
-        {/* 2. マルチモーダル画像1枚アップロード（発疹・患部・お薬手帳・市販薬パッケージ） */}
-        <section
-          className={cx(
-            'space-y-2.5 rounded-xl border border-line bg-surface p-4',
-            spotlightCardClass(triageResult ? 'muted' : 'default'),
-          )}
-        >
-          <div className="space-y-1">
-            <p className="flex items-center gap-1.5 text-[14px] font-bold text-ink">
-              <Camera className="size-4 shrink-0 text-voice-strong" aria-hidden />
-              <span>{copy.step0ImageLabel}</span>
-            </p>
-            <p className="text-[12px] text-ink-2">{copy.step0ImageHint}</p>
-          </div>
-
-          <input
-            ref={fileInputRef}
-            id="step0-image-input"
-            data-testid="step0-image-input"
-            type="file"
-            accept="image/*"
-            onChange={handleImageChange}
-            className="sr-only"
-          />
-
-          {!imageDataUrl ? (
-            <label
-              htmlFor="step0-image-input"
-              data-testid="step0-image-upload-label"
-              className="inline-flex min-h-10 cursor-pointer items-center gap-2 rounded-lg border border-dashed border-voice bg-voice-soft/50 px-3.5 py-2 text-[13px] font-bold text-voice-strong transition-colors hover:bg-voice-soft"
-            >
-              <span>{copy.step0ImageUploadBtn}</span>
-            </label>
-          ) : (
-            <div
-              data-testid="step0-image-preview"
-              className="flex items-center justify-between gap-3 rounded-xl border border-voice/50 bg-voice-soft/40 p-2.5"
-            >
-              <div className="flex min-w-0 items-center gap-2.5">
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  src={imageDataUrl}
-                  alt={imageFileName || 'Uploaded symptom or medication reference'}
-                  className="size-12 shrink-0 rounded-lg border border-line object-cover"
-                />
-                <span className="truncate text-[12px] font-bold text-ink">
-                  {imageFileName || 'attached-image.jpg'}
-                </span>
+                    {voiceInput.isRecording && (
+                      <span
+                        className="size-2 shrink-0 rounded-full bg-danger animate-pulse"
+                        aria-hidden
+                      />
+                    )}
+                    <span>
+                      {voiceInput.isRecording
+                        ? voiceCopy.recordingHint
+                        : voiceInput.isTranscribing
+                        ? voiceCopy.transcribingLabel
+                        : voiceInput.notice}
+                    </span>
+                  </p>
+                )}
               </div>
-              <button
-                type="button"
-                data-testid="step0-image-remove-button"
-                onClick={handleRemoveImage}
-                className="inline-flex min-h-8 shrink-0 items-center gap-1 rounded-lg border border-line-strong bg-surface px-2.5 py-1 text-[12px] font-bold text-danger hover:bg-danger-soft"
-              >
-                <Trash2 className="size-3.5" aria-hidden />
-                <span>{copy.step0ImageRemoveBtn}</span>
-              </button>
-            </div>
-          )}
-        </section>
 
-        {/* ステージ 2（入力後・判定前）：公的プロトコル照合ボタン直上に浮動矢印＋優しいグロウ */}
-        <div className="space-y-2">
-          {hasAnyInput && !triageResult && !isEvaluating && (
-            <div>
-              <FloatingGuideBadge
-                text={guideCopy.step0RunTriage}
-                testId="step0-floating-guide"
+              <div className="space-y-1.5">
+                <p className="text-[12px] font-bold text-ink-2">{copy.step0QuickTagsLabel}</p>
+                <div className="flex flex-wrap gap-1.5" data-testid="step0-quick-tags">
+                  {CLIENT_QUICK_SYMPTOM_TAGS.map((tag) => {
+                    const selected = selectedTags.includes(tag.code);
+                    return (
+                      <button
+                        key={tag.code}
+                        type="button"
+                        aria-pressed={selected}
+                        data-testid={`step0-tag-${tag.code}`}
+                        onClick={() => toggleQuickTag(tag.code)}
+                        className={cx(
+                          'rounded-full border px-2.5 py-1 text-[12px] font-bold transition-colors',
+                          selected
+                            ? tag.isRedFlag
+                              ? 'border-danger bg-danger text-white'
+                              : 'border-voice bg-voice text-on-voice'
+                            : tag.isRedFlag
+                            ? 'border-danger/50 bg-danger-soft/60 text-danger hover:border-danger'
+                            : 'border-line-strong bg-canvas text-ink hover:border-voice',
+                        )}
+                      >
+                        {tag.label[userLocale]}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {validationError && (
+                <p
+                  role="alert"
+                  data-testid="step0-validation-error"
+                  className="text-[13px] font-bold text-danger"
+                >
+                  {copy.step0ValidationError}
+                </p>
+              )}
+            </section>
+
+            {/* 2. マルチモーダル画像1枚アップロード（任意） */}
+            <section className="space-y-2.5 rounded-xl border border-line bg-surface p-4">
+              <div className="space-y-1">
+                <p className="flex flex-wrap items-center gap-1.5 text-[14px] font-bold text-ink">
+                  <Camera className="size-4 shrink-0 text-voice-strong" aria-hidden />
+                  <span>{copy.step0ImageLabel}</span>
+                  <FieldBadge required={false} label={sharedCopy.optionalBadge} />
+                </p>
+                <p className="text-[12px] text-ink-2">{copy.step0ImageHint}</p>
+              </div>
+
+              <input
+                ref={fileInputRef}
+                id="step0-image-input"
+                data-testid="step0-image-input"
+                type="file"
+                accept="image/*"
+                onChange={handleImageChange}
+                className="sr-only"
               />
-            </div>
-          )}
 
-          <button
-            type="button"
-            data-testid="step0-run-triage-button"
-            disabled={!hasAnyInput || isEvaluating}
-            onClick={() => {
-              setQaSubmitted(false);
-              void runTriageEvaluation([]);
-            }}
-            className={buttonClass(
-              'primary',
-              'lg',
-              cx(
-                'w-full',
-                actionCueClass(hasAnyInput && !triageResult && !isEvaluating),
-              ),
-            )}
-          >
-            {isEvaluating ? (
-              <>
-                <LoaderCircle className="size-5 shrink-0 animate-spin" aria-hidden />
-                <span>{copy.step0RunningBtn}</span>
-              </>
-            ) : (
-              <>
-                <Sparkles className="size-5 shrink-0" aria-hidden />
-                <span>{copy.step0RunTriageBtn}</span>
-              </>
-            )}
-          </button>
-        </div>
+              {!imageDataUrl ? (
+                <label
+                  htmlFor="step0-image-input"
+                  data-testid="step0-image-upload-label"
+                  className="inline-flex min-h-10 cursor-pointer items-center gap-2 rounded-lg border border-dashed border-voice bg-voice-soft/50 px-3.5 py-2 text-[13px] font-bold text-voice-strong transition-colors hover:bg-voice-soft"
+                >
+                  <Camera className="size-4 shrink-0" aria-hidden />
+                  <span>{copy.step0ImageUploadBtn}</span>
+                </label>
+              ) : (
+                <div
+                  data-testid="step0-image-preview"
+                  className="flex items-center justify-between gap-3 rounded-xl border border-voice/50 bg-voice-soft/40 p-2.5"
+                >
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={imageDataUrl}
+                      alt={imageFileName || 'Uploaded symptom or medication reference'}
+                      className="size-12 shrink-0 rounded-lg border border-line object-cover"
+                    />
+                    <span className="truncate text-[12px] font-bold text-ink">
+                      {imageFileName || 'attached-image.jpg'}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="step0-image-remove-button"
+                    onClick={handleRemoveImage}
+                    className="inline-flex min-h-8 shrink-0 items-center gap-1 rounded-lg border border-line-strong bg-surface px-2.5 py-1 text-[12px] font-bold text-danger hover:bg-danger-soft"
+                  >
+                    <Trash2 className="size-3.5" aria-hidden />
+                    <span>{copy.step0ImageRemoveBtn}</span>
+                  </button>
+                </div>
+              )}
+            </section>
 
-        {/* ==================== 分岐 A（緊急・レッドフラッグ検出時）：予約ブロック ＆ 119 / #7119 緊急アラート ==================== */}
+            {/* 公的プロトコル照合ボタン（必須入力完了時のみ穏やかなリングパルス） */}
+            <button
+              type="button"
+              data-testid="step0-run-triage-button"
+              disabled={isEvaluating}
+              onClick={() => {
+                setQaSubmitted(false);
+                void runTriageEvaluation([]);
+              }}
+              className={buttonClass(
+                'primary',
+                'lg',
+                cx('w-full', actionCueClass(hasRequiredSymptomInput && !isEvaluating)),
+              )}
+            >
+              {isEvaluating ? (
+                <>
+                  <LoaderCircle className="size-5 shrink-0 animate-spin" aria-hidden />
+                  <span>{copy.step0RunningBtn}</span>
+                </>
+              ) : (
+                <>
+                  <Sparkles className="size-5 shrink-0" aria-hidden />
+                  <span>{copy.step0RunTriageBtn}</span>
+                </>
+              )}
+            </button>
+          </>
+        )}
+
+        {/* ==================== 分岐 A（緊急・レッドフラッグ検出時）：結果専用画面 ==================== */}
         {triageResult && isEmergency && (
           <section
             role="alert"
@@ -576,19 +872,30 @@ export function Step0TriageView({
               </p>
             </div>
 
-            {/* 公的プロトコル根拠タグ */}
-            <div className="space-y-1 rounded-xl border border-danger/40 bg-surface p-3">
-              <p className="text-[11px] font-bold uppercase tracking-wide text-danger">
-                {copy.groundedBadgeLabel} ({triageResult.protocol_data_source === 'firestore' ? 'Firestore' : 'Official Master'})
-              </p>
+            {/* 公式プロトコル出典＆PDF確認カード */}
+            <div
+              data-testid="triage-emergency-source-card"
+              className="space-y-2 rounded-xl border border-danger/40 bg-surface p-3"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                <p className="text-[11px] font-bold tracking-wide text-danger">
+                  {copy.groundedBadgeLabel} (
+                  {triageResult.protocol_data_source === 'firestore'
+                    ? 'Cloud Firestore'
+                    : copy.protocolMasterBadge}
+                  )
+                </p>
+              </div>
+              <p className="text-[12px] font-bold text-ink">{copy.officialProtocolSourceTitle}</p>
               {triageResult.grounded_protocols.map((p) => (
-                <div key={p.protocol_id} className="space-y-0.5 text-[12px]">
-                  <p className="font-bold text-ink">
-                    [{p.protocol_id}] {p.protocol_source}
+                <div key={p.symptom_code} className="space-y-0.5 text-[12px]">
+                  <p className="font-bold text-danger">
+                    {p.symptom_classification_user}
                   </p>
                   <p className="text-ink-2">{p.action_guide_user}</p>
                 </div>
               ))}
+              <OfficialProtocolLinks testIdPrefix="triage-source" />
             </div>
 
             {/* 119番 / #7119 即時発信リンク（通常予約ボタンは一切表示しない） */}
@@ -657,25 +964,25 @@ export function Step0TriageView({
             <button
               type="button"
               data-testid="emergency-reset-button"
-              onClick={() => setTriageResult(null)}
+              onClick={handleReturnToEditInputs}
               className={buttonClass('secondary', 'md', 'w-full bg-surface')}
             >
-              <RefreshCw className="size-4 shrink-0" aria-hidden />
+              <ArrowLeft className="size-4 shrink-0" aria-hidden />
               <span>{copy.emergencyResetBtn}</span>
             </button>
           </section>
         )}
 
-        {/* ==================== 分岐 B（通常受診・準緊急）：公的プロトコル根拠バッジ ＆ Step 1 受診条件画面へ引き継ぎ ==================== */}
+        {/* ==================== 分岐 B（通常受診・準緊急）：結果専用画面 ==================== */}
         {triageResult && !isEmergency && (
           <section
             data-testid="triage-standard-result"
             className="space-y-4 rounded-2xl border-2 border-voice bg-voice-soft/50 p-4 shadow-sm"
           >
-            {/* Grounded in Official Triage Guidelines バッジ */}
+            {/* Grounded in Official Triage Guidelines バッジ ＆ 出典PDF確認 */}
             <div
               data-testid="triage-grounding-badge"
-              className="space-y-1.5 rounded-xl border border-voice/50 bg-surface p-3"
+              className="space-y-2 rounded-xl border border-voice/50 bg-surface p-3"
             >
               <div className="flex flex-wrap items-center justify-between gap-1.5">
                 <span className="inline-flex items-center gap-1.5 rounded-full bg-voice px-2.5 py-0.5 text-[11px] font-bold text-on-voice">
@@ -684,19 +991,28 @@ export function Step0TriageView({
                 </span>
                 <span className="rounded-md border border-line bg-canvas px-2 py-0.5 text-[11px] font-bold text-ink-2">
                   {triageResult.protocol_data_source === 'firestore'
-                    ? 'Cloud Firestore (triage_protocols)'
-                    : 'Official Protocol Master'}
+                    ? 'Cloud Firestore'
+                    : copy.protocolMasterBadge}
                 </span>
               </div>
 
+              <p className="text-[12px] font-bold text-ink">{copy.officialProtocolSourceTitle}</p>
+
               {triageResult.grounded_protocols.map((p) => (
-                <div key={p.protocol_id} className="space-y-0.5 pt-1 text-[12px]">
-                  <p className="font-bold text-ink">
-                    {p.protocol_id} · {p.protocol_source}
+                <div key={p.symptom_code} className="space-y-0.5 pt-0.5 text-[12px]">
+                  <p className="font-bold text-voice-strong">
+                    {p.symptom_classification_user}
                   </p>
+                  {userLocale !== 'ja-JP' && (
+                    <p className="text-[11px] text-ink-2">
+                      🇯🇵 {p.symptom_classification_ja}
+                    </p>
+                  )}
                   <p className="text-ink-2">{p.action_guide_user}</p>
                 </div>
               ))}
+
+              <OfficialProtocolLinks testIdPrefix="triage-source" />
             </div>
 
             {/* 確定した推奨診療科 */}
@@ -734,47 +1050,96 @@ export function Step0TriageView({
               </div>
             )}
 
-            {/* 追加確認質問（最大2問・任意回答で再判定可能） */}
+            {/* 追加確認質問（最大2問・クイック選択＋補足記述のハイブリッドUI） */}
             {!qaSubmitted && triageResult.follow_up_questions.length > 0 && (
               <div
                 data-testid="triage-followup-card"
-                className="space-y-2.5 rounded-xl border border-line bg-surface p-3.5"
+                className="space-y-3 rounded-xl border border-line bg-surface p-3.5"
               >
-                <p className="text-[12px] font-bold text-ink">
-                  {copy.step0FollowUpHeading}
-                </p>
-                {triageResult.follow_up_questions.slice(0, 2).map((q, idx) => (
-                  <label key={idx} className="block space-y-1">
-                    <span className="text-[12px] font-medium text-ink-2">
-                      Q{idx + 1}. {q}
-                    </span>
-                    <input
-                      type="text"
-                      data-testid={`triage-followup-input-${idx}`}
-                      value={followUpAnswers[idx as 0 | 1]}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        setFollowUpAnswers((prev) =>
-                          idx === 0 ? [val, prev[1]] : [prev[0], val],
-                        );
-                      }}
-                      className="min-h-9 w-full rounded-lg border border-line-strong bg-canvas px-2.5 text-[13px] text-ink focus:border-voice"
-                    />
-                  </label>
-                ))}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <p className="text-[12px] font-bold text-ink">
+                    {copy.step0FollowUpHeading}
+                  </p>
+                  <span data-testid="triage-followup-optional-badge">
+                    <FieldBadge required={false} label={sharedCopy.optionalBadge} />
+                  </span>
+                </div>
+                {triageResult.follow_up_questions.slice(0, 2).map((q, idx) => {
+                  const slot = idx as 0 | 1;
+                  const selectedChoice = followUpChoices[slot];
+                  const inputId = `triage-followup-input-${idx}`;
+                  return (
+                    <div
+                      key={idx}
+                      data-testid={`triage-followup-item-${idx}`}
+                      className="space-y-1.5"
+                    >
+                      <label
+                        htmlFor={inputId}
+                        className="block text-[12px] font-medium text-ink-2"
+                      >
+                        Q{idx + 1}. {q}
+                      </label>
+                      <div
+                        role="group"
+                        aria-label={`Q${idx + 1}. ${q}`}
+                        className="grid grid-cols-3 gap-1.5"
+                      >
+                        {(['yes', 'no', 'unsure'] as const).map((choiceKey) => {
+                          const isSelected = selectedChoice === choiceKey;
+                          return (
+                            <button
+                              key={choiceKey}
+                              type="button"
+                              data-testid={`triage-followup-choice-${idx}-${choiceKey}`}
+                              aria-pressed={isSelected}
+                              onClick={() => toggleFollowUpChoice(slot, choiceKey)}
+                              className={cx(
+                                'min-h-9 rounded-lg border px-1.5 py-1.5 text-[11px] sm:text-[12px] font-bold leading-tight transition-all',
+                                isSelected
+                                  ? 'border-voice bg-voice text-on-voice shadow-xs ring-2 ring-teal-300/60'
+                                  : 'border-line-strong bg-canvas text-ink hover:border-voice/50 hover:bg-voice-soft/50',
+                              )}
+                            >
+                              {getFollowUpChoiceLabel(choiceKey)}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <input
+                        id={inputId}
+                        type="text"
+                        data-testid={inputId}
+                        placeholder={copy.step0FollowUpNotePlaceholder}
+                        value={followUpAnswers[slot]}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setFollowUpAnswers((prev) =>
+                            idx === 0 ? [val, prev[1]] : [prev[0], val],
+                          );
+                        }}
+                        className="min-h-9 w-full rounded-lg border border-line-strong bg-canvas px-2.5 text-base text-ink select-text focus:border-voice"
+                      />
+                    </div>
+                  );
+                })}
                 <button
                   type="button"
                   data-testid="triage-followup-submit-button"
-                  disabled={isEvaluating || followUpAnswers.every((a) => !a.trim())}
+                  disabled={
+                    isEvaluating ||
+                    (!followUpChoices.some(Boolean) && followUpAnswers.every((a) => !a.trim()))
+                  }
                   onClick={() => void handleSubmitFollowUp()}
                   className={buttonClass('secondary', 'md', 'w-full text-[12px]')}
                 >
+                  <RefreshCw className="size-3.5 shrink-0" aria-hidden />
                   <span>{copy.step0FollowUpSubmitBtn}</span>
                 </button>
               </div>
             )}
 
-            {/* ステージ 3（判定完了時）：「次へ：希望エリア・日時を選んで病院を探す →」ボタン直上に浮動矢印＋優しいグロウ */}
+            {/* 結果画面：1箇所のガイドポップアップ ＋ 次へ進むメインCTA */}
             <div className="space-y-2">
               <div>
                 <FloatingGuideBadge
@@ -787,17 +1152,21 @@ export function Step0TriageView({
                 type="button"
                 data-testid="triage-proceed-step1-button"
                 onClick={handleProceedToStep1Conditions}
-                className={buttonClass(
-                  'primary',
-                  'lg',
-                  cx('w-full ring-4 ring-teal-300/60', actionCueClass(true)),
-                )}
+                className={buttonClass('primary', 'lg', cx('w-full', actionCueClass(true)))}
               >
-                <CheckCircle2 className="size-5 shrink-0" aria-hidden />
                 <span>{copy.proceedToSmartPlacesBtn}</span>
-                <ArrowRight className="size-4 shrink-0" aria-hidden />
+                <ArrowRight className="size-5 shrink-0" aria-hidden />
               </button>
             </div>
+
+            <button
+              type="button"
+              onClick={handleReturnToEditInputs}
+              className={buttonClass('secondary', 'md', 'w-full bg-surface text-[13px]')}
+            >
+              <ArrowLeft className="size-4 shrink-0" aria-hidden />
+              <span>{copy.step0EditInputsBtn}</span>
+            </button>
           </section>
         )}
 

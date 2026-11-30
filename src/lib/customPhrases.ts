@@ -89,15 +89,41 @@ const DEFAULT_CARE_PRESETS_BY_LOCALE: Record<SupportedLocale, CustomPhrase[]> = 
   'fr-FR': [{ id: DEFAULT_CARE_CUSTOM_PHRASE_ID, text: DEFAULT_CARE_CUSTOM_PHRASE_BY_LOCALE['fr-FR'] }],
 };
 
+const DEFAULT_CARE_PHRASE_BY_CLINIC_LOCALE: Record<
+  SupportedLocale | 'zh-TW',
+  string
+> = {
+  ...DEFAULT_CARE_CUSTOM_PHRASE_BY_LOCALE,
+  'zh-TW': '我正在使用AI語音與文字翻譯輔助溝通，麻煩請您說慢一點、清楚一點。',
+};
+
+const DEFAULT_CARE_PHRASE_TEXT_SET = new Set<string>(
+  Object.values(DEFAULT_CARE_PHRASE_BY_CLINIC_LOCALE).map((v) => v.trim()),
+);
+
+export function isDefaultCareCustomPhraseText(text: string): boolean {
+  return DEFAULT_CARE_PHRASE_TEXT_SET.has(text.trim());
+}
+
+export function getDefaultCarePhraseForClinicLocale(locale: SupportedLocale | 'zh-TW'): string {
+  return (
+    DEFAULT_CARE_PHRASE_BY_CLINIC_LOCALE[locale] ?? DEFAULT_CARE_CUSTOM_PHRASE_BY_LOCALE['ja-JP']
+  );
+}
+
 const EMPTY: CustomPhrase[] = [];
 const listeners = new Set<() => void>();
 /** 保存に失敗したとき（プライベートモードなど）の、この画面の中だけの値。 */
 let memoryRaw: string | null = null;
 let lastRaw: string | null | undefined;
 let lastValue: CustomPhrase[] = EMPTY;
+let lastCareRaw: string | null | undefined;
+let lastCareLocale: SupportedLocale | undefined;
+let lastCareValue: CustomPhrase[] = EMPTY;
 
 function readRaw(): string | null {
   if (memoryRaw !== null) return memoryRaw;
+  if (typeof window === 'undefined') return null;
   try {
     return window.localStorage.getItem(CUSTOM_PHRASES_KEY);
   } catch {
@@ -124,22 +150,46 @@ export function getCustomPhrasesSnapshot(): CustomPhrase[] {
 
 /**
  * EchoBridge Care 用の登録文リストを取得する。
- * localStorage が null（初回アクセス時）の場合はアプリ言語に応じたデフォルト1件を自動プリセットし、
+ * localStorage が null（初回アクセス時）の場合は選択中のUI言語（6言語）に応じたデフォルト1件を自動プリセットし、
+ * 初期プリセット（DEFAULT_CARE_CUSTOM_PHRASE_ID）が未編集のまま保存されている場合も現在のUI言語へ連動表示する。
  * ユーザーが削除・編集・全削除した場合はその保存内容（0件を含む）をそのまま尊重する。
  */
 export function getCareCustomPhrasesSnapshot(
   userLanguage: 'ja' | 'en',
   userLocale?: SupportedLocale,
 ): CustomPhrase[] {
-  if (!isCustomPhrasesUninitialized()) {
-    return getCustomPhrasesSnapshot();
+  const targetLocale: SupportedLocale =
+    userLocale && DEFAULT_CARE_PRESETS_BY_LOCALE[userLocale]
+      ? userLocale
+      : userLanguage === 'en'
+        ? 'en-US'
+        : 'ja-JP';
+  const raw = readRaw();
+  if (raw === null) {
+    return DEFAULT_CARE_PRESETS_BY_LOCALE[targetLocale];
   }
-  if (userLocale && DEFAULT_CARE_PRESETS_BY_LOCALE[userLocale]) {
-    return DEFAULT_CARE_PRESETS_BY_LOCALE[userLocale];
+  if (raw === lastCareRaw && targetLocale === lastCareLocale) {
+    return lastCareValue;
   }
-  return userLanguage === 'en'
-    ? DEFAULT_CARE_PRESETS_BY_LOCALE['en-US']
-    : DEFAULT_CARE_PRESETS_BY_LOCALE['ja-JP'];
+  const base = getCustomPhrasesSnapshot();
+  let changed = false;
+  const localized = base.map((phrase) => {
+    if (
+      phrase.id === DEFAULT_CARE_CUSTOM_PHRASE_ID &&
+      isDefaultCareCustomPhraseText(phrase.text)
+    ) {
+      const targetText = DEFAULT_CARE_CUSTOM_PHRASE_BY_LOCALE[targetLocale];
+      if (phrase.text !== targetText) {
+        changed = true;
+        return { ...phrase, text: targetText };
+      }
+    }
+    return phrase;
+  });
+  lastCareRaw = raw;
+  lastCareLocale = targetLocale;
+  lastCareValue = changed ? localized : base;
+  return lastCareValue;
 }
 
 /** サーバーでの描画と、読み込み直後の描画は空にする。保存した文は描画の後に出る。 */
@@ -180,6 +230,9 @@ export function clearCustomPhrases(): void {
   memoryRaw = null;
   lastRaw = undefined;
   lastValue = EMPTY;
+  lastCareRaw = undefined;
+  lastCareLocale = undefined;
+  lastCareValue = EMPTY;
   pendingDraftText = '';
   pendingEditingId = null;
   try {

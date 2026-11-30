@@ -22,7 +22,7 @@ import {
 import type { CustomPhrase } from '@/lib/customPhrases';
 import { getCustomPhraseErrorLabel } from '@/lib/i18n';
 import { getSharedUiCopy } from '@/lib/multilingual6Copy';
-import { Notice, SectionHeading, actionCueClass, buttonClass, cx } from './ui';
+import { FieldBadge, Notice, SectionHeading, actionCueClass, buttonClass, cx } from './ui';
 
 /** この端末に登録した文。読み込み直後の描画は空で、保存した文はその後に出る。 */
 export function useCustomPhrases(): CustomPhrase[] {
@@ -332,7 +332,14 @@ export function CustomPhrasesSection({
     return (
       <details className="group rounded-xl border border-line bg-surface">
         <summary className="flex min-h-11 cursor-pointer items-center justify-between gap-2 px-5 py-3 text-[15px] font-bold">
-          <span>{sharedCopy.phrasesSetupTitle}</span>
+          {prominentConfirm ? (
+            <span className="flex flex-wrap items-center gap-2">
+              <span>{sharedCopy.phrasesSetupTitle}</span>
+              <FieldBadge required={false} label={sharedCopy.optionalBadge} />
+            </span>
+          ) : (
+            <span>{isEn ? `${sharedCopy.phrasesSetupTitle} (Optional)` : `${sharedCopy.phrasesSetupTitle}（任意）`}</span>
+          )}
           <span className="shrink-0 font-normal text-ink-2 tabular-nums">
             {sharedCopy.phrasesSavedCount(phrases.length)}
           </span>

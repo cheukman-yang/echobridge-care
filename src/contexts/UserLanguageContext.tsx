@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useContext, useMemo, useSyncExternalStore } from 'react';
+import { createContext, useContext, useEffect, useMemo, useSyncExternalStore } from 'react';
 import type { ReactNode } from 'react';
 import {
   getServerUserLanguage,
@@ -33,6 +33,17 @@ export function UserLanguageProvider({ children }: { children: ReactNode }) {
     loadUserLocale,
     getServerUserLocale,
   );
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const htmlLang =
+      userLocale === 'cmn-Hans-CN'
+        ? 'zh-CN'
+        : userLocale === 'yue-Hant-HK'
+          ? 'zh-HK'
+          : userLocale;
+    document.documentElement.lang = htmlLang;
+  }, [userLocale]);
 
   const value = useMemo<UserLanguageContextValue>(
     () => ({

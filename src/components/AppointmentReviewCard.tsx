@@ -1,26 +1,34 @@
 "use client";
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
-import { AlertTriangle, CalendarDays, CalendarPlus, Info, MapPin, Navigation } from 'lucide-react';
+import { AlertTriangle, Calendar, CalendarDays, CalendarPlus, Clock, Info, MapPin, Navigation } from 'lucide-react';
 import { useIsMobileFrame } from '@/contexts/MobileFrameContext';
 import { useUserLanguage } from '@/contexts/UserLanguageContext';
 import { MOCK_AI_MODEL } from '@/lib/aiMeta';
 import {
+  SANDBOX_REAL_MAP_LANDMARK,
   buildCalendarDayUrl,
   buildCalendarUrl,
+  buildLocalizedAppointmentTitle,
   buildMapsDirectionsUrl,
   buildMapsSearchUrl,
   checkSchedule,
   describeIssue,
-  formatDateJa,
+  formatLocalizedDateInputValue,
+  formatLocalizedDateWithWeekday,
   isReadyForCalendar,
   isValidDate,
+  isValidTime,
   joinPlace,
+  localizeSpokenCallPhrase,
+  toIntlDateLocale,
 } from '@/lib/appointment';
 import type { ScheduleProblem } from '@/lib/appointment';
 import type { AppointmentDraft, AppointmentField, AppointmentIssue } from '@/lib/callProtocol';
+import { localizeJapaneseDomesticAddressForLocale, normalizeRomanizedAddressMacrons } from '@/lib/clinicRegion';
 import { getSharedUiCopy } from '@/lib/multilingual6Copy';
+import type { SupportedLocale } from '@/lib/userLanguage';
 import { buttonClass, cx } from './ui';
 
 /** 下書きの出どころ。AIが読み取ったものか、本人が一から入力するものか。 */
@@ -29,11 +37,12 @@ export type AppointmentSource = { kind: 'ai'; model: string } | { kind: 'manual'
 interface AppointmentReviewCardProps {
   appointment: AppointmentDraft;
   source: AppointmentSource;
+  departmentLabel?: string;
 }
 
 // 高さは48px。日付と時刻の欄は、iOSで空のときに潰れないよう globals.css でも補う。
 const INPUT_CLASS =
-  'block min-h-12 w-full min-w-0 rounded-lg border border-line-strong bg-surface px-3 py-2.5 text-[16px] text-ink focus:border-voice aria-invalid:border-danger';
+  'block min-h-12 w-full min-w-0 max-w-full box-border appearance-none rounded-lg border border-line-strong bg-surface px-3 py-2.5 text-[16px] text-ink focus:border-voice aria-invalid:border-danger';
 
 function Field({
   label,
@@ -135,9 +144,19 @@ function describeProblemForLocale(problem: ScheduleProblem, locale: string): str
   return (dict[locale] ?? dict['en-US'])[problem.code];
 }
 
-function describeIssueForLocale(item: AppointmentIssue, locale: string): string {
+function describeIssueForLocale(item: AppointmentIssue, locale: SupportedLocale): string {
   const value = item.value ?? '';
-  const said = item.said ?? '';
+  const localizedSaid =
+    localizeSpokenCallPhrase(
+      item.said,
+      locale,
+      item.field === 'date' ? 'date' : 'time',
+      item.field === 'date' ? value : undefined,
+      item.field !== 'date' ? value : undefined,
+    ) ??
+    item.said ??
+    '';
+  const said = localizedSaid;
   if (locale === 'cmn-Hans-CN') {
     switch (item.code) {
       case 'weekday_mismatch':
@@ -243,27 +262,86 @@ function describeIssueForLocale(item: AppointmentIssue, locale: string): string 
  * AIが入れた値には印を付け、本人が直したら外す。AIの値と本人の入力を混同させない。
  * 日時がそろわない・矛盾している間はカレンダーへ進めない。保存するのはGoogleカレンダーの画面で、本人が押したとき。
  */
-export function AppointmentReviewCard({ appointment, source }: AppointmentReviewCardProps) {
+export function AppointmentReviewCard({
+  appointment,
+  source,
+  departmentLabel,
+}: AppointmentReviewCardProps) {
   const { userLanguage, userLocale } = useUserLanguage();
   const isEn = userLanguage === 'en';
   const sharedCopy = getSharedUiCopy(userLocale);
   const isMobileFrame = useIsMobileFrame();
-  const [draft, setDraft] = useState(appointment);
+  const computeLocalizedTitle = (loc: SupportedLocale) =>
+    buildLocalizedAppointmentTitle({
+      rawTitle: appointment.title,
+      clinicName: appointment.location,
+      departmentLabel,
+      locale: loc,
+    });
+  const computeLocalizedAddress = (loc: SupportedLocale) => {
+    const rawAddr = normalizeRomanizedAddressMacrons(appointment.address ?? '');
+    if (!rawAddr) return '';
+    return loc === 'ja-JP'
+      ? localizeJapaneseDomesticAddressForLocale(rawAddr, 'ja-JP')
+      : normalizeRomanizedAddressMacrons(localizeJapaneseDomesticAddressForLocale(rawAddr, loc));
+  };
+
+  const [hasEditedTitle, setHasEditedTitle] = useState(false);
+  const [hasEditedAddress, setHasEditedAddress] = useState(false);
+  const [draft, setDraft] = useState<AppointmentDraft>(() => ({
+    ...appointment,
+    title: computeLocalizedTitle(userLocale),
+    address: computeLocalizedAddress(userLocale),
+  }));
+
+  useEffect(() => {
+    setDraft((prev) => {
+      const nextTitle = hasEditedTitle ? prev.title : computeLocalizedTitle(userLocale);
+      const nextAddress = hasEditedAddress ? prev.address : computeLocalizedAddress(userLocale);
+      if (nextTitle === prev.title && nextAddress === prev.address) return prev;
+      return { ...prev, title: nextTitle, address: nextAddress };
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [userLocale, hasEditedTitle, hasEditedAddress]);
+
   // 過ぎた日時の判定に使う。カードを開いた時刻で十分で、表示のたびに変わらない値にする。
   const [openedAt] = useState(() => new Date());
   const update = (patch: Partial<AppointmentDraft>) => setDraft((prev) => ({ ...prev, ...patch }));
   const check = checkSchedule(draft, openedAt);
   const ready = check.blocking.length === 0 && isReadyForCalendar(draft);
   const address = draft.address ?? '';
-  // 本人が直した場所で検索する。カレンダーに追加するときも同じ値を使う。
+  // 本人が直した場所で検索する。模擬クリニックの場合は実在する代表駅ランドマークへ補正する。
   const place = joinPlace(draft.location, address);
-  const mapsUrl = buildMapsSearchUrl(place);
-  const directionsUrl = buildMapsDirectionsUrl(address.trim() || place);
+  const isSandboxPlace =
+    /模擬クリニック|Mock Clinic|丸の内メディカルプラザ|Marunouchi Medical Plaza/i.test(place);
+  const mapsUrl = buildMapsSearchUrl(isSandboxPlace ? SANDBOX_REAL_MAP_LANDMARK : place);
+  const directionsUrl = buildMapsDirectionsUrl(
+    isSandboxPlace ? SANDBOX_REAL_MAP_LANDMARK : address.trim() || place,
+  );
 
   const aiFields = new Set<AppointmentField>(source.kind === 'ai' ? (appointment.aiFields ?? []) : []);
-  // AIが入れた値のまま残っている項目だけに印を付ける。
-  const fromAi = (field: AppointmentField) =>
-    aiFields.has(field) && draft[field] === appointment[field];
+  // AIが入れた値のまま残っている項目だけに印を付ける（UI言語に合わせた初期整形時はAI抽出バッジを維持）。
+  const fromAi = (field: AppointmentField) => {
+    if (!aiFields.has(field)) return false;
+    if (field === 'title') return !hasEditedTitle;
+    if (field === 'address') return !hasEditedAddress;
+    return draft[field] === appointment[field];
+  };
+
+  const localizedSpokenDate = localizeSpokenCallPhrase(
+    draft.spoken?.date,
+    userLocale,
+    'date',
+    draft.date,
+    draft.startTime,
+  );
+  const localizedSpokenTime = localizeSpokenCallPhrase(
+    draft.spoken?.time,
+    userLocale,
+    'time',
+    draft.date,
+    draft.startTime,
+  );
 
   // AIの日時を採用しなかった理由。本人がその欄を入れるまで見せる。
   const pendingIssues = (fields: AppointmentIssue['field'][]) =>
@@ -295,12 +373,7 @@ export function AppointmentReviewCard({ appointment, source }: AppointmentReview
     }
   };
 
-  const intlDateLocale =
-    userLocale === 'cmn-Hans-CN'
-      ? 'zh-CN'
-      : userLocale === 'yue-Hant-HK'
-      ? 'zh-HK'
-      : userLocale;
+  const intlDateLocale = toIntlDateLocale(userLocale);
 
   return (
     <div className="space-y-5 rounded-xl border border-line bg-surface p-4">
@@ -326,12 +399,20 @@ export function AppointmentReviewCard({ appointment, source }: AppointmentReview
       >
         <input
           value={draft.title}
-          onChange={(event) => update({ title: event.target.value })}
+          onChange={(event) => {
+            setHasEditedTitle(true);
+            update({ title: event.target.value });
+          }}
           className={INPUT_CLASS}
         />
       </Field>
 
-      <div className={cx('grid gap-5', !isMobileFrame && 'sm:grid-cols-2 sm:items-start')}>
+      <div
+        className={cx(
+          'grid gap-4',
+          !isMobileFrame && 'sm:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)] sm:items-start',
+        )}
+      >
         <div className="min-w-0 space-y-2">
           <Field
             label={sharedCopy.calDateLabel}
@@ -340,31 +421,48 @@ export function AppointmentReviewCard({ appointment, source }: AppointmentReview
             requiredBadgeLabel={sharedCopy.calRequiredBadge}
             aiExtractedBadgeLabel={sharedCopy.calAiExtractedBadge}
           >
-            <input
-              type="date"
-              value={draft.date ?? ''}
-              onChange={(event) => update({ date: event.target.value || null })}
-              aria-describedby="appointment-date-notes"
-              aria-invalid={hasBlocking('date') || undefined}
-              className={INPUT_CLASS}
-            />
+            <div
+              className={cx(
+                'relative flex min-h-12 w-full min-w-0 items-center justify-between gap-1.5 rounded-lg border bg-surface px-2.5 py-2.5 text-[14px] sm:text-[15px] text-ink focus-within:border-voice focus-within:ring-2 focus-within:ring-voice/25',
+                hasBlocking('date') ? 'border-danger' : 'border-line-strong',
+              )}
+            >
+              <span
+                data-testid="appointment-date-display"
+                className={cx(
+                  'whitespace-nowrap font-medium tabular-nums',
+                  !(draft.date && isValidDate(draft.date)) && 'text-ink-2',
+                )}
+              >
+                {formatLocalizedDateInputValue(draft.date, userLocale)}
+              </span>
+              <Calendar className="size-4 shrink-0 text-ink-2" aria-hidden />
+              <input
+                type="date"
+                lang={intlDateLocale}
+                value={draft.date ?? ''}
+                onClick={(event) => {
+                  try {
+                    event.currentTarget.showPicker?.();
+                  } catch {
+                    // Fallback to default browser behavior when showPicker is unsupported
+                  }
+                }}
+                onChange={(event) => update({ date: event.target.value || null })}
+                aria-describedby="appointment-date-notes"
+                aria-invalid={hasBlocking('date') || undefined}
+                className="absolute inset-0 h-full w-full cursor-pointer text-[16px] opacity-0"
+              />
+            </div>
           </Field>
           <div id="appointment-date-notes" className="space-y-1">
             {draft.date && isValidDate(draft.date) && (
               <p className="text-[14px] font-bold text-ink tabular-nums">
-                {userLocale === 'ja-JP'
-                  ? formatDateJa(draft.date)
-                  : new Date(`${draft.date}T00:00:00+09:00`).toLocaleDateString(intlDateLocale, {
-                      weekday: 'short',
-                      year: 'numeric',
-                      month: 'short',
-                      day: 'numeric',
-                      timeZone: 'Asia/Tokyo',
-                    })}
+                {formatLocalizedDateWithWeekday(draft.date, userLocale)}
               </p>
             )}
-            {draft.spoken?.date && (
-              <Note tone="info">{sharedCopy.calSpokenInCall(draft.spoken.date)}</Note>
+            {localizedSpokenDate && (
+              <Note tone="info">{sharedCopy.calSpokenInCall(localizedSpokenDate)}</Note>
             )}
             {dateNotes.issues.map((item) => (
               <Note key={item.code} tone="caution">
@@ -385,7 +483,7 @@ export function AppointmentReviewCard({ appointment, source }: AppointmentReview
         </div>
 
         <div className="min-w-0 space-y-2">
-          <div className="grid grid-cols-2 items-end gap-3">
+          <div className="grid grid-cols-1 gap-3 min-[360px]:grid-cols-2 items-end">
             <Field
               label={sharedCopy.calStartLabel}
               needsCheck={!draft.startTime}
@@ -393,14 +491,38 @@ export function AppointmentReviewCard({ appointment, source }: AppointmentReview
               requiredBadgeLabel={sharedCopy.calRequiredBadge}
               aiExtractedBadgeLabel={sharedCopy.calAiExtractedBadge}
             >
-              <input
-                type="time"
-                value={draft.startTime ?? ''}
-                onChange={(event) => update({ startTime: event.target.value || null })}
-                aria-describedby="appointment-time-notes"
-                aria-invalid={hasBlocking('startTime') || undefined}
-                className={INPUT_CLASS}
-              />
+              <div
+                className={cx(
+                  'relative flex min-h-12 w-full min-w-0 items-center justify-between gap-2 rounded-lg border bg-surface px-3 py-2.5 text-[16px] text-ink focus-within:border-voice focus-within:ring-2 focus-within:ring-voice/25',
+                  hasBlocking('startTime') ? 'border-danger' : 'border-line-strong',
+                )}
+              >
+                <span
+                  className={cx(
+                    'truncate font-medium tabular-nums',
+                    !(draft.startTime && isValidTime(draft.startTime)) && 'text-ink-2',
+                  )}
+                >
+                  {draft.startTime && isValidTime(draft.startTime) ? draft.startTime : '--:--'}
+                </span>
+                <Clock className="size-4 shrink-0 text-ink-2" aria-hidden />
+                <input
+                  type="time"
+                  lang={intlDateLocale}
+                  value={draft.startTime ?? ''}
+                  onClick={(event) => {
+                    try {
+                      event.currentTarget.showPicker?.();
+                    } catch {
+                      // Fallback to default browser behavior when showPicker is unsupported
+                    }
+                  }}
+                  onChange={(event) => update({ startTime: event.target.value || null })}
+                  aria-describedby="appointment-time-notes"
+                  aria-invalid={hasBlocking('startTime') || undefined}
+                  className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                />
+              </div>
             </Field>
             <Field
               label={sharedCopy.calEndLabel}
@@ -408,19 +530,43 @@ export function AppointmentReviewCard({ appointment, source }: AppointmentReview
               requiredBadgeLabel={sharedCopy.calRequiredBadge}
               aiExtractedBadgeLabel={sharedCopy.calAiExtractedBadge}
             >
-              <input
-                type="time"
-                value={draft.endTime ?? ''}
-                onChange={(event) => update({ endTime: event.target.value || null })}
-                aria-describedby="appointment-time-notes"
-                aria-invalid={hasBlocking('endTime') || undefined}
-                className={INPUT_CLASS}
-              />
+              <div
+                className={cx(
+                  'relative flex min-h-12 w-full min-w-0 items-center justify-between gap-2 rounded-lg border bg-surface px-3 py-2.5 text-[16px] text-ink focus-within:border-voice focus-within:ring-2 focus-within:ring-voice/25',
+                  hasBlocking('endTime') ? 'border-danger' : 'border-line-strong',
+                )}
+              >
+                <span
+                  className={cx(
+                    'truncate font-medium tabular-nums',
+                    !(draft.endTime && isValidTime(draft.endTime)) && 'text-ink-2',
+                  )}
+                >
+                  {draft.endTime && isValidTime(draft.endTime) ? draft.endTime : '--:--'}
+                </span>
+                <Clock className="size-4 shrink-0 text-ink-2" aria-hidden />
+                <input
+                  type="time"
+                  lang={intlDateLocale}
+                  value={draft.endTime ?? ''}
+                  onClick={(event) => {
+                    try {
+                      event.currentTarget.showPicker?.();
+                    } catch {
+                      // Fallback to default browser behavior when showPicker is unsupported
+                    }
+                  }}
+                  onChange={(event) => update({ endTime: event.target.value || null })}
+                  aria-describedby="appointment-time-notes"
+                  aria-invalid={hasBlocking('endTime') || undefined}
+                  className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                />
+              </div>
             </Field>
           </div>
           <div id="appointment-time-notes" className="space-y-1">
-            {draft.spoken?.time && (
-              <Note tone="info">{sharedCopy.calSpokenInCall(draft.spoken.time)}</Note>
+            {localizedSpokenTime && (
+              <Note tone="info">{sharedCopy.calSpokenInCall(localizedSpokenTime)}</Note>
             )}
             {timeNotes.issues.map((item) => (
               <Note key={`${item.field}-${item.code}`} tone="caution">
@@ -462,7 +608,10 @@ export function AppointmentReviewCard({ appointment, source }: AppointmentReview
         >
           <input
             value={address}
-            onChange={(event) => update({ address: event.target.value })}
+            onChange={(event) => {
+              setHasEditedAddress(true);
+              update({ address: event.target.value });
+            }}
             placeholder={sharedCopy.calAddressPlaceholder}
             className={INPUT_CLASS}
           />

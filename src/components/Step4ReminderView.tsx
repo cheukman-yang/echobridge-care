@@ -660,7 +660,7 @@ export function Step4ReminderView({
           aria-labelledby="gmail-preview-modal-title"
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-3"
         >
-          <div className="flex max-h-[90dvh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border-2 border-voice bg-surface shadow-xl">
+          <div className="flex max-h-[90svh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border-2 border-voice bg-surface shadow-xl">
             <div className="flex items-start justify-between gap-2 border-b border-line bg-voice-soft px-4 py-3">
               <div className="space-y-0.5">
                 <h2

@@ -4,7 +4,7 @@ import { getServerCareAiService } from '../../../../server/careAiService';
 
 const RequestSchema = z.object({
   text: z.string().trim().min(1).max(500),
-  field: z.enum(['symptoms', 'intent', 'consult_memo']).default('symptoms'),
+  field: z.enum(['symptoms', 'intent', 'consult_memo', 'chat_reply']).default('symptoms'),
   userLanguage: z.enum(['ja', 'en']).default('ja'),
   userLocale: z
     .enum(['ja-JP', 'en-US', 'cmn-Hans-CN', 'yue-Hant-HK', 'ko-KR', 'fr-FR'])

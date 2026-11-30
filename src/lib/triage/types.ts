@@ -5,6 +5,16 @@ import type { SupportedLocale } from '../userLanguage';
 
 export type UrgencyLevel = 'EMERGENCY' | 'URGENT' | 'STANDARD';
 export type ProtocolDataSource = 'firestore' | 'local_master';
+export type PhoneTriageCategory = 'A' | 'non-A';
+
+export const FDMA_OFFICIAL_PAGE_URL =
+  'https://www.fdma.go.jp/mission/enrichment/appropriate/appropriate002.html';
+export const FDMA_GUIDE_PDF_FILENAME = 'fdma-triage-protocol-v3-guide.pdf';
+export const FDMA_PHONE_PDF_FILENAME = 'fdma-triage-protocol-v3-phone.pdf';
+export const FDMA_GUIDE_PDF_HREF = `/protocols/${FDMA_GUIDE_PDF_FILENAME}`;
+export const FDMA_PHONE_PDF_HREF = `/protocols/${FDMA_PHONE_PDF_FILENAME}`;
+export const FDMA_PROTOCOL_OFFICIAL_SOURCE_JA =
+  '総務省消防庁『緊急度判定プロトコル Ver.3（家庭自己判断／電話相談）』';
 
 export const SYMPTOM_CODES = [
   'chest_pain',
@@ -18,6 +28,7 @@ export const SYMPTOM_CODES = [
   'abdominal_pain',
   'child_acute_fever',
   'dizziness',
+  'orthopedic_trauma',
   'minor_burn_injury',
   'fever_mild',
   'sore_throat',
@@ -25,6 +36,7 @@ export const SYMPTOM_CODES = [
   'rash',
   'headache',
   'nausea',
+  'eye_symptom',
 ] as const;
 
 export type SymptomCode = (typeof SYMPTOM_CODES)[number];
@@ -36,8 +48,12 @@ export interface TriageQaItem {
 
 export interface GroundedProtocolSummary {
   symptom_code: SymptomCode;
-  protocol_id: string;
   protocol_source: string;
+  guide_symptom_ref: string;
+  phone_symptom_ref: string;
+  phone_category: PhoneTriageCategory;
+  symptom_classification_ja: string;
+  symptom_classification_user: string;
   urgency_level: UrgencyLevel;
   is_red_flag: boolean;
   label_ja: string;
@@ -51,7 +67,7 @@ export interface GroundedProtocolSummary {
 export interface EmergencyParamedicCard {
   japaneseText: string;
   patientText: string;
-  protocolIds: string[];
+  symptomClassifications: string[];
 }
 
 export interface TriageEvaluationResult {

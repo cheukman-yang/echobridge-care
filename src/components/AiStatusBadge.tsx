@@ -36,7 +36,7 @@ function describe(status: AiStatus | null, last: AiMeta | null, lang: UserLangua
   if (last?.source === 'gemini') {
     return {
       label: isEn ? 'Gemini Active' : 'Gemini応答',
-      title: last.model,
+      title: 'Gemini AI',
       tone: PILL_OK,
     };
   }
@@ -51,7 +51,7 @@ function describe(status: AiStatus | null, last: AiMeta | null, lang: UserLangua
   // 設定があるだけで、応答を確認できたわけではない。
   return {
     label: isEn ? 'AI Ready' : 'AI未確認',
-    title: status.model ?? '',
+    title: '',
     tone: PILL_NEUTRAL,
   };
 }

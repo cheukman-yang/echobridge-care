@@ -14,6 +14,7 @@ import { useUserLanguage } from '@/contexts/UserLanguageContext';
 import {
   deleteConsultationRecord,
   deleteReservationRecord,
+  formatSavedRecordTimestamp,
   getSavedConsultationsSnapshot,
   getSavedReservationsSnapshot,
   getServerSavedConsultationsSnapshot,
@@ -23,6 +24,7 @@ import {
 } from '@/lib/careStorage';
 import { CONSULT_PATH } from '@/lib/careTypes';
 import type { SavedConsultationRecord, SavedReservationRecord } from '@/lib/careTypes';
+import { localizeJapaneseDomesticAddressForLocale } from '@/lib/clinicRegion';
 import { requestConsultReset } from '@/lib/homeReset';
 import { getSharedUiCopy } from '@/lib/multilingual6Copy';
 import { buttonClass, cx } from './ui';
@@ -82,20 +84,7 @@ export function HomeHistorySection({ onStartRebooking }: HomeHistorySectionProps
     return candidates[0] ?? null;
   })();
 
-  const formatRecordDate = (iso: string) => {
-    const parsed = new Date(iso);
-    if (Number.isNaN(parsed.getTime())) return iso.slice(0, 10);
-    const intlLocale =
-      userLocale === 'cmn-Hans-CN'
-        ? 'zh-CN'
-        : userLocale === 'yue-Hant-HK'
-        ? 'zh-HK'
-        : userLocale;
-    return parsed.toLocaleDateString(intlLocale, {
-      month: 'short',
-      day: 'numeric',
-    });
-  };
+  const formatRecordDate = (iso: string) => formatSavedRecordTimestamp(iso);
 
   return (
     <section
@@ -363,7 +352,13 @@ export function HomeHistorySection({ onStartRebooking }: HomeHistorySectionProps
                             onClick={() =>
                               requestConsultReset({
                                 clinicName: displayClinic,
-                                clinicAddress: rec.address,
+                                clinicAddress:
+                                  userLocale !== 'ja-JP' && rec.addressEn
+                                    ? rec.addressEn
+                                    : localizeJapaneseDomesticAddressForLocale(
+                                        rec.address ?? '',
+                                        userLocale,
+                                      ),
                                 chiefComplaint: rec.symptomsMemo,
                                 reservationId: rec.id,
                               })

@@ -1,7 +1,7 @@
 "use client";
 
 import { useSyncExternalStore } from 'react';
-import { ArrowDown, ArrowUp, Sparkles, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, X } from 'lucide-react';
 import { useUserLanguage } from '@/contexts/UserLanguageContext';
 import {
   getServerGuideVisibleSnapshot,
@@ -21,8 +21,8 @@ interface FloatingGuideBadgeProps {
 }
 
 /**
- * 初回利用時（およびヘッダー「? ガイド」ON時）に、現在のステップで触るべき箇所を指し示す
- * 半透明ダークバッジ＋穏やかに上下浮動する矢印コーチマーク（6言語対応・光過敏配慮）。
+ * 各画面でユーザーが最初に取るべきアクションの直上に 1 箇所だけ表示する
+ * コンパクトな吹き出しポップアップ（控えめな上下バウンス・下向き矢印・閉じる × ボタン付き）。
  */
 export function FloatingGuideBadge({
   text,
@@ -48,12 +48,11 @@ export function FloatingGuideBadge({
       role="status"
       aria-live="polite"
       className={cx(
-        'eb-float-arrow inline-flex max-w-full items-center gap-2 rounded-full border border-teal-400/50 bg-neutral-900/90 px-3 py-1 text-[12px] font-bold text-white shadow-md backdrop-blur-xs',
+        'eb-float-arrow inline-flex max-w-full items-center gap-1.5 rounded-2xl border border-teal-400/55 bg-neutral-900/92 px-3 py-1 text-[12px] font-bold text-white shadow-md backdrop-blur-xs select-none',
         className,
       )}
     >
-      <Sparkles className="size-3.5 shrink-0 text-teal-300" aria-hidden />
-      <span className="min-w-0 truncate">{text}</span>
+      <span className="min-w-0 whitespace-normal leading-snug">{text}</span>
       <ArrowIcon className="size-3.5 shrink-0 text-teal-300" aria-hidden />
       <button
         type="button"

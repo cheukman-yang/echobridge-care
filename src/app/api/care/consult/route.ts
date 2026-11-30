@@ -1,5 +1,7 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
+import { normalizeClinicSpokenLocale } from '@/lib/clinicRegion';
+import { normalizeToSupportedLocale } from '@/lib/userLanguage';
 import { getServerCareAiService } from '../../../../../server/careAiService';
 
 const ConsultationTurnSchema = z.object({
@@ -12,43 +14,94 @@ const ConsultationTurnSchema = z.object({
 });
 
 const SupportedLocaleSchema = z
-  .enum(['ja-JP', 'en-US', 'cmn-Hans-CN', 'yue-Hant-HK', 'ko-KR', 'fr-FR'])
+  .enum([
+    'ja-JP',
+    'en-US',
+    'cmn-Hans-CN',
+    'cmn-CN',
+    'zh-CN',
+    'yue-Hant-HK',
+    'yue-HK',
+    'zh-HK',
+    'ko-KR',
+    'fr-FR',
+  ])
+  .transform((value) => normalizeToSupportedLocale(value))
+  .optional();
+
+const ClinicLocaleSchema = z
+  .enum([
+    'ja-JP',
+    'en-US',
+    'cmn-Hans-CN',
+    'cmn-CN',
+    'zh-CN',
+    'zh-TW',
+    'cmn-TW',
+    'cmn-Hant-TW',
+    'zh-Hant-TW',
+    'yue-Hant-HK',
+    'yue-HK',
+    'zh-HK',
+    'ko-KR',
+    'fr-FR',
+  ])
+  .transform((value) => normalizeClinicSpokenLocale(value))
   .optional();
 
 const RequestSchema = z.discriminatedUnion('action', [
   z.object({
     action: z.literal('simulate_doctor'),
-    chiefComplaint: z.string().max(500).default(''),
+    chiefComplaint: z.string().max(700).default(''),
+    initialPatientMessage: z.string().max(700).optional(),
+    allergyMemo: z.string().max(300).optional(),
+    clinicName: z.string().max(160).optional(),
+    clinicAddress: z.string().max(240).optional(),
     history: z.array(ConsultationTurnSchema).max(50).default([]),
     userLanguage: z.enum(['ja', 'en']).default('ja'),
     userLocale: SupportedLocaleSchema,
+    patientLocale: SupportedLocaleSchema,
     doctorLanguage: z.enum(['ja', 'en']).default('ja'),
+    doctorLocale: ClinicLocaleSchema,
   }),
   z.object({
     action: z.literal('doctor_speech'),
     doctorJapaneseText: z.string().trim().min(1).max(600),
     chiefComplaint: z.string().max(500).default(''),
+    allergyMemo: z.string().max(300).optional(),
+    clinicName: z.string().max(160).optional(),
+    clinicAddress: z.string().max(240).optional(),
     history: z.array(ConsultationTurnSchema).max(50).default([]),
     userLanguage: z.enum(['ja', 'en']).default('ja'),
     userLocale: SupportedLocaleSchema,
+    patientLocale: SupportedLocaleSchema,
     doctorLanguage: z.enum(['ja', 'en']).default('ja'),
+    doctorLocale: ClinicLocaleSchema,
   }),
   z.object({
     action: z.literal('patient_polish'),
-    text: z.string().trim().min(1).max(500),
+    text: z.string().trim().min(1).max(700),
+    clinicName: z.string().max(160).optional(),
+    clinicAddress: z.string().max(240).optional(),
     history: z.array(ConsultationTurnSchema).max(50).default([]),
     userLanguage: z.enum(['ja', 'en']).default('ja'),
     userLocale: SupportedLocaleSchema,
+    patientLocale: SupportedLocaleSchema,
     doctorLanguage: z.enum(['ja', 'en']).default('ja'),
+    doctorLocale: ClinicLocaleSchema,
   }),
   z.object({
     action: z.literal('summary'),
     turns: z.array(ConsultationTurnSchema).max(80).default([]),
-    chiefComplaint: z.string().max(500).default(''),
+    chiefComplaint: z.string().max(700).default(''),
+    allergyMemo: z.string().max(300).optional(),
     clinicName: z.string().max(120).default('EchoBridge Care 模擬クリニック'),
+    clinicAddress: z.string().max(240).optional(),
     userLanguage: z.enum(['ja', 'en']).default('ja'),
     userLocale: SupportedLocaleSchema,
+    patientLocale: SupportedLocaleSchema,
     doctorLanguage: z.enum(['ja', 'en']).default('ja'),
+    doctorLocale: ClinicLocaleSchema,
   }),
 ]);
 
@@ -69,10 +122,14 @@ export async function POST(request: Request) {
     if (data.action === 'simulate_doctor') {
       const result = await service.simulateDoctorTurn({
         chiefComplaint: data.chiefComplaint,
+        initialPatientMessage: data.initialPatientMessage,
+        allergyMemo: data.allergyMemo,
         history: data.history,
         userLanguage: data.userLanguage,
         userLocale: data.userLocale,
+        patientLocale: data.patientLocale,
         doctorLanguage: data.doctorLanguage,
+        doctorLocale: data.doctorLocale,
       });
       return NextResponse.json(result);
     }
@@ -81,10 +138,13 @@ export async function POST(request: Request) {
       const result = await service.processDoctorSpeech({
         doctorJapaneseText: data.doctorJapaneseText,
         chiefComplaint: data.chiefComplaint,
+        allergyMemo: data.allergyMemo,
         history: data.history,
         userLanguage: data.userLanguage,
         userLocale: data.userLocale,
+        patientLocale: data.patientLocale,
         doctorLanguage: data.doctorLanguage,
+        doctorLocale: data.doctorLocale,
       });
       return NextResponse.json(result);
     }
@@ -95,7 +155,9 @@ export async function POST(request: Request) {
         history: data.history,
         userLanguage: data.userLanguage,
         userLocale: data.userLocale,
+        patientLocale: data.patientLocale,
         doctorLanguage: data.doctorLanguage,
+        doctorLocale: data.doctorLocale,
       });
       return NextResponse.json(result);
     }
@@ -103,10 +165,13 @@ export async function POST(request: Request) {
     const summary = await service.summarizeConsultation({
       turns: data.turns,
       chiefComplaint: data.chiefComplaint,
+      allergyMemo: data.allergyMemo,
       clinicName: data.clinicName,
       userLanguage: data.userLanguage,
       userLocale: data.userLocale,
+      patientLocale: data.patientLocale,
       doctorLanguage: data.doctorLanguage,
+      doctorLocale: data.doctorLocale,
     });
     return NextResponse.json(summary);
   } catch {

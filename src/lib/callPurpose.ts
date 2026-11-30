@@ -36,7 +36,7 @@ export const CALL_PURPOSE_PROFILES: Record<CallPurpose, CallPurposeProfile> = {
     intentPlaceholder: '例：内科の初診予約をしたいです',
     samplePartnerName: 'ひまわり医院',
     sampleIntent: '内科の初診予約をしたいです',
-    greetingPrefix: 'お忙しいところ恐れ入ります。AI音声アシスタントを介してお電話しております。',
+    greetingPrefix: 'AI音声アシスタントを介してお電話しております。',
     defaultEventTitle: '通院の予定',
     partnerIsPlace: true,
   },

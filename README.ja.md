@@ -7,8 +7,16 @@
 ![Next.js](https://img.shields.io/badge/Next.js-16.4.5-black?logo=next.js)
 ![React](https://img.shields.io/badge/React-19.3-149eca?logo=react)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5.x-3178c6?logo=typescript)
-![Tests](https://img.shields.io/badge/Tests-27%20files%20%7C%20745%20passing-0d9488)
+![Tests](https://img.shields.io/badge/Tests-31%20files%20%7C%20769%20passing-0d9488)
 ![License](https://img.shields.io/badge/License-MIT-slate)
+
+---
+
+## 🌐 ライブデモ（Google Cloud Run 本番環境）
+
+- **ライブデモ URL**：**https://echobridge-care-460360272151.asia-northeast1.run.app**
+- **Vertex AI (Gemini) ＆ Google Maps Places API (New) 稼働中**：Cloud Run 本番環境では、**Vertex AI (Gemini)** による6言語（`ja-JP` / `en-US` / `cmn-Hans-CN` / `yue-Hant-HK` / `ko-KR` / `fr-FR`）マルチモーダル症状トリアージ・医療表現整形・AI受付応答・180度対面診察サマリーに加え、**Google Maps Places API (New)**（`places:searchText`・現在地GPS `locationBias` 対応）による**近隣の実在クリニック検索**が稼働しています。
+- **誤発信防止の安全なサンドボックス模擬通話**：実在する医療機関への誤発信を確実に防ぐため、検索された実在クリニックで「`このクリニックで模擬予約を試す（Step 3・実発信なし）`」を選択した場合も含め、**予約通話はすべて外部への実電話発信を行わないブラウザ内AI模擬通話（サンドボックス）として安全に動作**します（経路案内・Google Calendar 登録・来院後引き継ぎには選択したクリニック情報がそのまま連携されます）。
 
 ---
 

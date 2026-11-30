@@ -1,68 +1,109 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from 'react';
-import Link from 'next/link';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import {
-  ArrowLeft,
-  ArrowRight,
   Bot,
   CalendarCheck,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  ClipboardList,
   LoaderCircle,
-  Mail,
   MapPin,
-  Mic,
   Navigation,
   PhoneCall,
   PhoneOff,
-  RotateCcw,
   Send,
-  Square,
+  ShieldCheck,
+  Sparkles,
   Volume2,
   VolumeX,
+  X,
 } from 'lucide-react';
 import { useUserLanguage } from '@/contexts/UserLanguageContext';
+import { useCareVoiceInput } from '@/hooks/useCareVoiceInput';
+import { useVisualViewportHeight } from '@/hooks/useVisualViewportHeight';
 import type { AiMeta } from '@/lib/aiMeta';
 import {
+  buildLocalizedAppointmentTitle,
   buildMapsDirectionsUrl,
   buildMapsSearchUrl,
   resolveClinicMapQuery,
 } from '@/lib/appointment';
-import { MAX_PATIENT_TEXT_LENGTH, buildGreeting } from '@/lib/callProtocol';
+import {
+  MAX_PATIENT_TEXT_LENGTH,
+  buildGreeting,
+  stripRedundantCallOpeningApology,
+} from '@/lib/callProtocol';
 import type { AppointmentResult, SpeechVoice, SuggestionItem } from '@/lib/callProtocol';
 import {
-  isBrowserSpeechRecognitionSupported,
-  speakCareText,
-  startBrowserSpeechRecognition,
+  appendVoiceTranscript,
+  getCareSpeechProgressSnapshot,
+  getServerCareSpeechProgressSnapshot,
+  hasPendingCareSpeech,
+  isCareTtsMuted,
+  isOutgoingRingtoneActive,
+  setCareTtsMuted,
+  speakCareTextUntilEnd,
+  startOutgoingRingtone,
   stopCareSpeech,
+  stopOutgoingRingtone,
+  subscribeCareSpeechProgress,
+  unlockCareAudio,
+  type CareSpeechSpeaker,
 } from '@/lib/careSpeech';
-import type { BrowserSpeechSession } from '@/lib/careSpeech';
+import {
+  detectClinicLanguageFromLocation,
+  getItemsToBringSummary,
+  localizeJapaneseDomesticAddressForLocale,
+  normalizeJapaneseDomesticAddress,
+  normalizeJapaneseDomesticClinicName,
+  normalizeRomanizedAddressMacrons,
+} from '@/lib/clinicRegion';
+import type { ClinicSpokenLocale, ResolvedClinicLanguage } from '@/lib/clinicRegion';
+import { TTS_OFF_CHAR_INTERVAL_MS, sliceTextByProgress } from '@/lib/textStreaming';
 import { createReservationId, saveReservationRecord } from '@/lib/careStorage';
-import { CONSULT_PATH, SANDBOX_CLINIC } from '@/lib/careTypes';
+import { SANDBOX_CLINIC } from '@/lib/careTypes';
 import type {
   ClinicCandidate,
   SandboxReceptionResponse,
   SandboxTurn,
 } from '@/lib/careTypes';
+import {
+  getDefaultCarePhraseForClinicLocale,
+  isDefaultCareCustomPhraseText,
+} from '@/lib/customPhrases';
 import { requestDraftPolish } from '@/lib/draftPolish';
 import { triggerHaptic } from '@/lib/haptics';
-import { requestConsultReset, requestHomeHubReset } from '@/lib/homeReset';
+import { requestHomeHubReset } from '@/lib/homeReset';
 import {
-  formatJapanesePreferredTimesSentence,
+  buildWizardOpeningMessage,
   getLocalePreset,
 } from '@/lib/i18n';
 import {
+  hasNonJapaneseTextForHospitalSpeech,
+  isUntranslatedJapaneseForLocale,
+  normalizeSentencePunctuation,
+  sanitizeClinicNameForLocale,
+  sanitizePureJapaneseHospitalText,
+  translateJapaneseMedicalFallback,
+} from '@/lib/medicalTranslationFallback';
+import {
   getConsultUiCopy,
   getGuideCoachCopy,
+  getSandboxQuickPhraseClinicText,
   getSandboxQuickPhrases6,
   getSandboxUiCopy,
+  getSharedUiCopy,
+  getVoiceInputUiCopy,
   getWizardUiCopy,
 } from '@/lib/multilingual6Copy';
-import { TWILIO_CALL_MODES, TWILIO_MODE_LABELS } from '@/lib/twilio/types';
-import type { TwilioCallMode, TwilioCallSessionState } from '@/lib/twilio/types';
-import type { UserLanguage } from '@/lib/userLanguage';
+import {
+  formatAddressFloorForLocale,
+  localizePreferredSlot,
+  translateWeekdaySlotToJapanese,
+} from '@/lib/placesService';
+import type { SupportedLocale, UserLanguage } from '@/lib/userLanguage';
 import { AppointmentReviewCard } from './AppointmentReviewCard';
 import { CareAiModeBadge } from './CareAiModeBadge';
 import { useCareCustomPhrases } from './CustomPhrases';
@@ -70,25 +111,46 @@ import { FloatingGuideBadge } from './FloatingGuideBadge';
 import { LocalStorageBadge } from './LocalStorageBadge';
 import { QuickPhraseRail } from './QuickPhraseRail';
 import { SameDayVisitPanel } from './SameDayVisitPanel';
-import { Step4ReminderView } from './Step4ReminderView';
+import { SpeechProgressBar } from './SpeechProgressBar';
+import { VoiceInputButton } from './VoiceInputButton';
 import { Notice, SectionHeading, actionCueClass, buttonClass, cx } from './ui';
+
+export const DIALING_DURATION_TTS_ON_MS = 2_500;
+export const DIALING_DURATION_TTS_OFF_MS = 2_000;
 
 interface SandboxCallViewProps {
   intent: string;
+  japaneseGreeting?: string;
   voice: SpeechVoice;
   onExit: () => void;
   clinic?: ClinicCandidate;
+  clinicName?: string;
   symptomsMemo?: string;
   preferredSlots?: string[];
   departmentLabel?: string;
   originLocation?: string;
   onAiMeta?: (ai: AiMeta) => void;
+  onPhaseChange?: (phase: 'in_call' | 'summarizing' | 'completed') => void;
   onOpenStep5Simulation?: () => void;
 }
 
 function hasJapaneseCharacters(text: string): boolean {
   // ひらがな・カタカナを含むかで判定し、中国語（簡体字・繁体字）の漢字文を日本語と誤認しないようにする
   return /[\u3040-\u30ff]/.test(text);
+}
+
+function resolveSandboxDisplayClinicName(clinicName?: string): {
+  displayName: string;
+  isDefaultSandbox: boolean;
+} {
+  const cleaned = (clinicName ?? '')
+    .replace(/^\s*\[[^\]]+\]\s*/u, '')
+    .replace(/\s*[（(](?:参考候補|Reference)[)）]\s*$/u, '')
+    .trim();
+  if (!cleaned || /EchoBridge Care/i.test(cleaned)) {
+    return { displayName: 'EchoBridge Care 模擬クリニック', isDefaultSandbox: true };
+  }
+  return { displayName: cleaned, isDefaultSandbox: false };
 }
 
 /**
@@ -98,18 +160,235 @@ function buildClientFallbackReception(
   historySnapshot: readonly SandboxTurn[],
   userLanguage: UserLanguage,
   userLocale?: ReturnType<typeof useUserLanguage>['userLocale'],
+  clinicName?: string,
+  clinicAddress?: string,
+  clinicLang?: ResolvedClinicLanguage,
+  clinicNameEn?: string,
+  clinicAddressEn?: string,
 ): SandboxReceptionResponse {
   const receptionistCount = historySnapshot.filter((t) => t.sender === 'receptionist').length;
   const effectiveLocale = userLocale ?? (userLanguage === 'en' ? 'en-US' : 'ja-JP');
   const fallbackAi: AiMeta = { source: 'fallback', reason: 'not_configured' };
+  const { displayName, isDefaultSandbox } = resolveSandboxDisplayClinicName(clinicName);
+  const resolvedClinicLang =
+    clinicLang ??
+    detectClinicLanguageFromLocation({
+      clinicName: displayName,
+      clinicAddress,
+      isSandbox: isDefaultSandbox,
+    });
+  const targetClinicLocale: ClinicSpokenLocale = resolvedClinicLang.clinicLocale;
+  const isSameClinicAndUser = targetClinicLocale === effectiveLocale;
+  const displayNameJa = isDefaultSandbox
+    ? 'EchoBridge Care 模擬クリニック'
+    : !resolvedClinicLang.isOverseas
+      ? normalizeJapaneseDomesticClinicName(displayName)
+      : displayName;
+  const displayNameUser = clinicNameEn?.trim()
+    ? resolveSandboxDisplayClinicName(clinicNameEn).displayName
+    : displayName;
+  const safeForeignClinicName =
+    effectiveLocale !== 'ja-JP'
+      ? sanitizeClinicNameForLocale(displayNameUser, effectiveLocale) || 'the clinic'
+      : displayNameUser;
+  const resolvedAddress =
+    clinicAddressEn?.trim() ||
+    clinicAddress?.trim() ||
+    'Marunouchi Medical Plaza 3F, 1-9-1 Marunouchi, Chiyoda-ku, Tokyo';
+  const safeForeignAddress =
+    effectiveLocale !== 'ja-JP'
+      ? sanitizeClinicNameForLocale(resolvedAddress, effectiveLocale) || resolvedAddress
+      : resolvedAddress;
+  const resolvedAddressJa = !resolvedClinicLang.isOverseas
+    ? normalizeJapaneseDomesticAddress(
+        clinicAddress?.trim() || '東京都千代田区丸の内1-9-1 丸の内メディカルプラザ3階',
+      )
+    : clinicAddress?.trim() || '東京都千代田区丸の内1-9-1 丸の内メディカルプラザ3階';
+
+  if (resolvedClinicLang.isOverseas) {
+    const clinicByLocale: Record<
+      Exclude<ClinicSpokenLocale, 'ja-JP'>,
+      {
+        t0: string;
+        t1: string;
+        t2: string;
+        c: [[string, string, string], [string, string, string], [string, string, string]];
+        tags: [string, string, string];
+      }
+    > = {
+      'zh-TW': {
+        t0: `您好，這裡是${displayName}（AI模擬掛號櫃檯），感謝您的來電。初診預約的話，明天上午10:30或下午2:30方便嗎？`,
+        t1: '好的，已為您預約明天上午10:30。請問您有本地健康保險卡嗎？若為旅客或未加入本地保險，請攜帶護照等身分證件、海外旅遊保險單，以及正在服用的藥物備忘前來。',
+        t2: `您的預約已完成！本院位於${clinicAddress?.trim() || '台北市信義區'}，前來時請多加留意安全。`,
+        c: [
+          ['請幫我預約明天上午10:30。', '請幫我預約明天下午2:30。', '請問後天下午還有空檔嗎？'],
+          [
+            '我會攜帶海外旅遊保險單與護照，以及用藥備忘前往。',
+            '我有本地健康保險卡與身分證件，會一併攜帶前往。',
+            '我未加入保險，希望能攜帶護照以自費方式看診。',
+          ],
+          ['非常感謝您，明天見。', '如果找不到路我再與您聯繫，謝謝。', '感謝您的耐心引導。'],
+        ],
+        tags: ['10:30', '14:30', '後天'],
+      },
+      'yue-Hant-HK': {
+        t0: `呢度係${displayName}（AI模擬接待處），多謝致電。初診預約方面，聽日朝早10:30或者下晝2:30有位，請問邊個時間方便你？`,
+        t1: '好嘅，已幫你約好聽日朝早10:30。請帶備護照等官方身分證明文件、旅遊保險單（或當地醫療保險證）及正在服用嘅藥物備忘。',
+        t2: `你嘅預約已經完成！本院位於${clinicAddress?.trim() || displayName}，路上小心。`,
+        c: [
+          ['唔該幫我約聽日朝早10:30。', '唔該幫我約聽日下晝2:30。', '請問後日下晝有無位？'],
+          [
+            '我會帶護照、旅遊保險單同正在服用嘅藥物備忘過嚟。',
+            '我有當地醫療保險證同身分證明文件。',
+            '我未有保險，希望帶護照以自費方式求診。',
+          ],
+          ['唔該晒，聽日見。', '如果搵唔到路我再聯絡你，拜拜。', '多謝你咁細心幫手。'],
+        ],
+        tags: ['10:30', '14:30', '下晝'],
+      },
+      'cmn-Hans-CN': {
+        t0: `这里是${displayName}（AI模拟前台），感谢致电。初诊预约方面，明天上午10:30或下午2:30有空位，请问哪个时间方便？`,
+        t1: '好的，已为您预留明天上午10:30。请携带护照等官方身份证件、海外旅行保险单（或当地医保卡）以及正在服用的药物清单。',
+        t2: `您的预约已完成！本院位于${clinicAddress?.trim() || displayName}，路上请慢走。`,
+        c: [
+          ['请帮我预约明天上午10:30。', '请帮我预约明天下午2:30。', '请问后天下午还有空位吗？'],
+          [
+            '我会携带护照、海外旅行保险单和正在服用的药物清单前往。',
+            '我有当地医保卡和身份证件。',
+            '我未加入保险，希望携带护照按自费诊疗就诊。',
+          ],
+          ['非常感谢，明天见。', '如果迷路我会再联系您，再见。', '感谢您的耐心指引。'],
+        ],
+        tags: ['10:30', '14:30', '下午'],
+      },
+      'ko-KR': {
+        t0: `전화 감사합니다. ${displayName} (AI 모의 접수처)입니다. 초진 예약으로 내일 오전 10시 30분 또는 오후 2시 30분 중 어느 시간이 괜찮으신가요?`,
+        t1: '네, 내일 오전 10시 30분으로 예약해 드렸습니다. 여권 등 공적 신분증, 해외여행자보험 증서(또는 현지 보험증), 복용 중인 약 메모를 지참해 주세요.',
+        t2: `예약이 완료되었습니다! 위치는 ${clinicAddress?.trim() || displayName}입니다. 조심히 오세요.`,
+        c: [
+          ['내일 오전 10시 30분으로 부탁드립니다.', '내일 오후 2시 30분으로 부탁드립니다.', '모레 오후에 가능한 시간이 있나요?'],
+          [
+            '여권과 해외여행자보험 증서, 복용 중인 약 메모를 지참하겠습니다.',
+            '현지 보험증과 신분증을 함께 지참하겠습니다.',
+            '보험 미가입이므로 여권을 지참해 자비 진료를 희망합니다.',
+          ],
+          ['감사합니다. 내일 뵙겠습니다.', '길을 못 찾으면 다시 연락드리겠습니다.', '친절하게 안내해 주셔서 감사합니다.'],
+        ],
+        tags: ['10:30', '14:30', '오후'],
+      },
+      'fr-FR': {
+        t0: `Bonjour, ici ${displayName} (réception IA simulée). Pour une première visite, demain à 10h30 ou 14h30 vous conviendrait-il ?`,
+        t1: 'Très bien, nous réservons demain à 10h30. Veuillez apporter votre passeport, votre attestation d’assurance voyage (ou assurance locale) et la liste de vos médicaments en cours.',
+        t2: `Votre rendez-vous est confirmé ! Nous sommes situés à : ${clinicAddress?.trim() || displayName}. À bientôt.`,
+        c: [
+          ['Demain à 10h30 serait parfait, s’il vous plaît.', 'Demain à 14h30 me convient, merci.', 'Avez-vous un créneau après-demain après-midi ?'],
+          [
+            'J’apporterai mon passeport, mon assurance voyage et la liste de mes médicaments.',
+            'J’ai une assurance locale et une pièce d’identité officielle.',
+            'Sans assurance, je souhaite une consultation à mes frais avec mon passeport.',
+          ],
+          ['Merci beaucoup, à demain.', 'Je vous recontacterai si je me perds.', 'Merci infiniment pour votre accueil.'],
+        ],
+        tags: ['10h30', '14h30', 'Après-midi'],
+      },
+      'en-US': {
+        t0: `Thank you for calling ${displayName} (AI Mock Reception). For your first visit, would tomorrow at 10:30 AM or 2:30 PM work for you?`,
+        t1: 'Certainly, we have reserved tomorrow at 10:30 AM. Please bring an official photo ID such as your passport, your travel insurance policy (or local insurance card), and a list of current medications.',
+        t2: `Your appointment is confirmed! We are located at ${clinicAddress?.trim() || displayName}. Please take care.`,
+        c: [
+          ['Tomorrow at 10:30 AM works for me, please.', 'Tomorrow at 2:30 PM works for me, please.', 'Do you have any availability the day after tomorrow?'],
+          [
+            'I will bring my passport, travel insurance policy, and a list of my medications.',
+            'I will bring my local insurance card, photo ID, and medication list.',
+            'I am uninsured and would like self-pay care with my passport.',
+          ],
+          ['Thank you very much. See you tomorrow.', 'I will contact you if I get lost. Goodbye.', 'Thank you for your kind assistance.'],
+        ],
+        tags: ['10:30 AM', '2:30 PM', 'Other day'],
+      },
+    };
+    const clinicSet =
+      clinicByLocale[targetClinicLocale === 'ja-JP' ? 'en-US' : targetClinicLocale];
+    const userDisplayByLocale: Record<
+      SupportedLocale,
+      { t0: string; t1: string; t2: string; c1: [string, string, string]; c0: [string, string, string]; c2: [string, string, string] }
+    > = {
+      'ja-JP': {
+        t0: `${displayName}（AI模擬受付）でございます。お電話ありがとうございます。初診のご予約として明日の午前10時半または午後2時半はいかがでしょうか？`,
+        t1: 'かしこまりました。海外の医療機関での受診となるため、パスポート等の公的身分証・海外旅行保険証（または現地保険証）・服用中のお薬メモをご持参ください。',
+        t2: `ご予約が完了いたしました。場所は${clinicAddress?.trim() || displayName}です。お気をつけてお越しくださいませ。`,
+        c0: ['明日の午前10時半でお願いいたします。', '明日の午後2時半でお願いいたします。', '明後日の午後に空きはございますか？'],
+        c1: ['海外旅行保険証とパスポート、服用中のお薬メモを持参します。', '現地保険証と公的身分証、お薬メモを持参します。', '保険未加入のためパスポート持参で自費診療を希望します。'],
+        c2: ['ありがとうございます。明日よろしくお願いいたします。', '場所を確認して伺います。失礼いたします。', '丁寧にご対応いただきありがとうございます。'],
+      },
+      'en-US': {
+        t0: clinicByLocale['en-US'].t0,
+        t1: clinicByLocale['en-US'].t1,
+        t2: clinicByLocale['en-US'].t2,
+        c0: clinicByLocale['en-US'].c[0],
+        c1: clinicByLocale['en-US'].c[1],
+        c2: clinicByLocale['en-US'].c[2],
+      },
+      'cmn-Hans-CN': {
+        t0: clinicByLocale['cmn-Hans-CN'].t0,
+        t1: clinicByLocale['cmn-Hans-CN'].t1,
+        t2: clinicByLocale['cmn-Hans-CN'].t2,
+        c0: clinicByLocale['cmn-Hans-CN'].c[0],
+        c1: clinicByLocale['cmn-Hans-CN'].c[1],
+        c2: clinicByLocale['cmn-Hans-CN'].c[2],
+      },
+      'yue-Hant-HK': {
+        t0: clinicByLocale['yue-Hant-HK'].t0,
+        t1: clinicByLocale['yue-Hant-HK'].t1,
+        t2: clinicByLocale['yue-Hant-HK'].t2,
+        c0: clinicByLocale['yue-Hant-HK'].c[0],
+        c1: clinicByLocale['yue-Hant-HK'].c[1],
+        c2: clinicByLocale['yue-Hant-HK'].c[2],
+      },
+      'ko-KR': {
+        t0: clinicByLocale['ko-KR'].t0,
+        t1: clinicByLocale['ko-KR'].t1,
+        t2: clinicByLocale['ko-KR'].t2,
+        c0: clinicByLocale['ko-KR'].c[0],
+        c1: clinicByLocale['ko-KR'].c[1],
+        c2: clinicByLocale['ko-KR'].c[2],
+      },
+      'fr-FR': {
+        t0: clinicByLocale['fr-FR'].t0,
+        t1: clinicByLocale['fr-FR'].t1,
+        t2: clinicByLocale['fr-FR'].t2,
+        c0: clinicByLocale['fr-FR'].c[0],
+        c1: clinicByLocale['fr-FR'].c[1],
+        c2: clinicByLocale['fr-FR'].c[2],
+      },
+    };
+    const userSet = userDisplayByLocale[effectiveLocale];
+    const stepIdx = receptionistCount === 0 ? 0 : receptionistCount === 1 ? 1 : 2;
+    const clinicText = stepIdx === 0 ? clinicSet.t0 : stepIdx === 1 ? clinicSet.t1 : clinicSet.t2;
+    const userText = stepIdx === 0 ? userSet.t0 : stepIdx === 1 ? userSet.t1 : userSet.t2;
+    const clinicChoices = clinicSet.c[stepIdx];
+    const userChoices = stepIdx === 0 ? userSet.c0 : stepIdx === 1 ? userSet.c1 : userSet.c2;
+    return {
+      receptionistJa: clinicText,
+      receptionistEn: isSameClinicAndUser ? clinicText : userText,
+      isReservationConfirmed: receptionistCount >= 2,
+      suggestions: [0, 1, 2].map((i) => ({
+        text: clinicChoices[i],
+        displayText: isSameClinicAndUser ? clinicChoices[i] : userChoices[i],
+        tag: clinicSet.tags[i],
+      })),
+      ai: fallbackAi,
+    };
+  }
 
   const localizedTurn0: Record<
     string,
     { receptionistUser: string; choices: [string, string, string] }
   > = {
     'en-US': {
-      receptionistUser:
-        'Thank you for calling EchoBridge Care Mock Clinic. For your first visit, we have openings tomorrow at 10:30 AM or 2:30 PM. Which works better for you?',
+      receptionistUser: isDefaultSandbox
+        ? 'Thank you for calling EchoBridge Care Mock Clinic. For your first visit, we have openings tomorrow at 10:30 AM or 2:30 PM. Which works better for you?'
+        : `Thank you for calling ${safeForeignClinicName} (AI Mock Reception). For your first visit, we have openings tomorrow at 10:30 AM or 2:30 PM. Which works better for you?`,
       choices: [
         'Tomorrow at 10:30 AM works for me, please.',
         'Tomorrow at 2:30 PM, please.',
@@ -117,18 +396,21 @@ function buildClientFallbackReception(
       ],
     },
     'cmn-Hans-CN': {
-      receptionistUser:
-        '感谢致电 EchoBridge Care 模拟诊所。关于初诊预约，明天上午10:30或下午2:30有空位，请问您哪个时间方便？',
+      receptionistUser: isDefaultSandbox
+        ? '感谢致电 EchoBridge Care 模拟诊所。关于初诊预约，明天上午10:30或下午2:30有空位，请问您哪个时间方便？'
+        : `这里是${safeForeignClinicName}（AI模拟前台），感谢您的来电。关于初诊预约，明天上午10:30或下午2:30有空位，请问您哪个时间方便？`,
       choices: ['请帮我预约明天上午10:30。', '请帮我预约明天下午2:30。', '请问今天傍晚还有空位吗？'],
     },
     'yue-Hant-HK': {
-      receptionistUser:
-        '多謝致電 EchoBridge Care 模擬診所。初診預約方面，聽日朝早10:30或者下晝2:30都有位，請問邊個時間方便你？',
+      receptionistUser: isDefaultSandbox
+        ? '多謝致電 EchoBridge Care 模擬診所。初診預約方面，聽日朝早10:30或者下晝2:30都有位，請問邊個時間方便你？'
+        : `呢度係${safeForeignClinicName}（AI模擬接待處），多謝致電。初診預約方面，聽日朝早10:30或者下晝2:30都有位，請問邊個時間方便你？`,
       choices: ['唔該幫我約聽日朝早10:30。', '唔該幫我約聽日下晝2:30。', '請問今日傍晚仲有無位？'],
     },
     'ko-KR': {
-      receptionistUser:
-        '전화 감사합니다. EchoBridge Care 모의 클리닉입니다. 초진 예약은 내일 오전 10시 30분 또는 오후 2시 30분에 가능한데, 어느 시간이 괜찮으신가요?',
+      receptionistUser: isDefaultSandbox
+        ? '전화 감사합니다. EchoBridge Care 모의 클리닉입니다. 초진 예약은 내일 오전 10시 30분 또는 오후 2시 30분에 가능한데, 어느 시간이 괜찮으신가요?'
+        : `전화 감사합니다. ${safeForeignClinicName} (AI 모의 접수처)입니다. 초진 예약은 내일 오전 10시 30분 또는 오후 2시 30분에 가능한데, 어느 시간이 괜찮으신가요?`,
       choices: [
         '내일 오전 10시 30분으로 부탁드립니다.',
         '내일 오후 2시 30분으로 부탁드립니다.',
@@ -136,8 +418,9 @@ function buildClientFallbackReception(
       ],
     },
     'fr-FR': {
-      receptionistUser:
-        'Merci d’avoir appelé la clinique simulée EchoBridge Care. Pour une première visite, nous avons de la place demain à 10h30 ou à 14h30. Quel horaire vous convient ?',
+      receptionistUser: isDefaultSandbox
+        ? 'Merci d’avoir appelé la clinique simulée EchoBridge Care. Pour une première visite, nous avons de la place demain à 10h30 ou à 14h30. Quel horaire vous convient ?'
+        : `Bonjour, ici ${safeForeignClinicName} (réception IA simulée). Pour une première visite, nous avons de la place demain à 10h30 ou à 14h30. Quel horaire vous convient ?`,
       choices: [
         'Demain à 10h30 me convient très bien, merci.',
         'Demain à 14h30, s’il vous plaît.',
@@ -152,39 +435,47 @@ function buildClientFallbackReception(
   > = {
     'en-US': {
       receptionistUser:
-        'Certainly, we have reserved that time slot for you. Please bring your health insurance card / ID and current medication list on the day.',
+        "Certainly, we have reserved that time slot for you. Do you have a Japanese health insurance card (or eligibility certificate)? If you are visiting Japan and don't have one, please bring your passport and a payment method.",
       choices: [
-        'Understood. I will bring those items with me.',
-        'Could you confirm the clinic address?',
-        'How many minutes early should I arrive?',
+        'I will bring my Japanese Health Insurance Card (or Eligibility Certificate).',
+        'As a visitor, I will bring my passport and travel insurance.',
+        'I am uninsured and would like self-pay care with my passport.',
       ],
     },
     'cmn-Hans-CN': {
       receptionistUser:
-        '好的，已为您预留该时段。就诊当天请携带健康保险证（或护照/在留卡）以及正在服用的药物清单。',
-      choices: ['好的，我会带齐证件和药物前往。', '请问可以确认一下诊所的详细地址吗？', '请问需要提前几分钟到前台报到？'],
+        '好的，已为您预留该时段。请问您有日本健康保险证（或资格确认书）吗？如果是来日本旅游等没有保险证的情况，请携带护照和支付方式。',
+      choices: [
+        '我会携带日本健康保险证（或资格确认书）前往。',
+        '我是游客，会携带护照和海外旅行保险单前往。',
+        '我未加入保险，希望携带护照按自费诊疗就诊。',
+      ],
     },
     'yue-Hant-HK': {
       receptionistUser:
-        '好嘅，已經幫你留咗呢個時段。應診當日請帶埋健康保險證（或護照／在留卡）同埋食緊嘅藥物紀錄。',
-      choices: ['明白，我會帶齊證件同藥物過嚟。', '請問可唔可以確認一下診所地址？', '請問要早幾多分鐘去到登記處？'],
+        '好嘅，已經幫你留咗呢個時段。請問你有冇日本健康保險證（或資格確認書）？如果係嚟日本旅遊等無保險證嘅情況，請帶護照同付款方式。',
+      choices: [
+        '我會帶日本健康保險證（或資格確認書）過嚟。',
+        '我係旅客，會帶護照同旅遊保險單過嚟。',
+        '我未有保險，希望帶護照以自費方式求診。',
+      ],
     },
     'ko-KR': {
       receptionistUser:
-        '네, 희망하신 시간으로 예약해 드렸습니다. 당일에는 건강보험증(또는 여권/재류카드)과 복용 중인 약 목록을 지참해 주세요.',
+        '네, 희망하신 시간으로 예약해 드렸습니다. 일본 건강보험증(또는 자격확인서)을 가지고 계신가요? 여행 등으로 보험증이 없으신 경우 여권과 결제 수단을 지참해 주세요.',
       choices: [
-        '알겠습니다. 준비물을 챙겨서 방문하겠습니다.',
-        '병원 주소를 한 번 더 확인해 주시겠어요?',
-        '예약 시간 몇 분 전까지 도착하면 될까요?',
+        '일본 건강보험증(또는 자격확인서)을 지참하겠습니다.',
+        '관광객이므로 여권과 해외여행자보험 증서를 지참하겠습니다.',
+        '보험 미가입이므로 여권을 지참해 자비 진료를 희망합니다.',
       ],
     },
     'fr-FR': {
       receptionistUser:
-        'Très bien, ce créneau vous est réservé. Veuillez apporter votre carte d’assurance / pièce d’identité ainsi que la liste de vos médicaments.',
+        'Très bien, ce créneau vous est réservé. Avez-vous une carte d’assurance maladie japonaise (ou attestation d’éligibilité) ? Si vous êtes en visite au Japon et n’en avez pas, veuillez apporter votre passeport et un moyen de paiement.',
       choices: [
-        'Bien compris, j’apporterai ces documents.',
-        'Pourriez-vous me confirmer l’adresse de la clinique ?',
-        'Combien de minutes à l’avance dois-je arriver ?',
+        'J’apporterai ma carte d’assurance maladie japonaise (ou attestation d’éligibilité).',
+        'En tant que visiteur, j’apporterai mon passeport et mon assurance voyage.',
+        'Sans assurance, je souhaite une consultation à mes frais avec mon passeport.',
       ],
     },
   };
@@ -194,8 +485,7 @@ function buildClientFallbackReception(
     { receptionistUser: string; choices: [string, string, string] }
   > = {
     'en-US': {
-      receptionistUser:
-        'Your appointment is confirmed! We are on the 3rd floor of Marunouchi Medical Plaza, 1-9-1 Marunouchi, Chiyoda-ku, Tokyo. Please take care.',
+      receptionistUser: `Your appointment is confirmed! We are located at ${safeForeignAddress}. Please take care.`,
       choices: [
         'Thank you very much. See you tomorrow.',
         'I will check the map and head over. Goodbye.',
@@ -203,18 +493,15 @@ function buildClientFallbackReception(
       ],
     },
     'cmn-Hans-CN': {
-      receptionistUser:
-        '您的预约已完成！本院位于东京都千代田区丸之内1-9-1 丸之内医疗广场3楼，路上请慢走。',
+      receptionistUser: `您的预约已完成！本院位于${safeForeignAddress}，路上请慢走。`,
       choices: ['非常感谢，明天见。', '好的，我会查看地图前往，再见。', '感谢您的耐心协助。'],
     },
     'yue-Hant-HK': {
-      receptionistUser:
-        '你嘅預約已經確認！本院位於東京都千代田區丸之內1-9-1 丸之內醫療廣場3樓，路上小心。',
+      receptionistUser: `你嘅預約已經確認！本院位於${safeForeignAddress}，路上小心。`,
       choices: ['唔該晒，聽日見。', '好嘅，我會睇定地圖過嚟，拜拜。', '多謝你咁細心幫手。'],
     },
     'ko-KR': {
-      receptionistUser:
-        '예약이 확정되었습니다! 본원은 도쿄도 지요다구 마루노우치 1-9-1 마루노우치 메디컬 플라자 3층에 있습니다. 조심히 오세요.',
+      receptionistUser: `예약이 확정되었습니다! 위치는 ${safeForeignAddress}입니다. 조심히 오세요.`,
       choices: [
         '감사합니다. 내일 뵙겠습니다.',
         '지도를 확인하고 방문하겠습니다. 감사합니다.',
@@ -222,8 +509,7 @@ function buildClientFallbackReception(
       ],
     },
     'fr-FR': {
-      receptionistUser:
-        'Votre rendez-vous est confirmé ! Nous sommes au 3e étage du Marunouchi Medical Plaza, 1-9-1 Marunouchi, Chiyoda-ku, Tokyo. À bientôt.',
+      receptionistUser: `Votre rendez-vous est confirmé ! Nous sommes situés au ${safeForeignAddress}. À bientôt.`,
       choices: [
         'Merci beaucoup, à demain.',
         'Je vais vérifier l’itinéraire sur la carte. Au revoir.',
@@ -232,18 +518,71 @@ function buildClientFallbackReception(
     },
   };
 
+  const tagsByLocale: Record<
+    string,
+    { pm: string; ins: string; travel: string; self: string; ok: string; close: string; thanks: string }
+  > = {
+    'en-US': {
+      pm: 'PM',
+      ins: 'JP Ins.',
+      travel: 'Travel',
+      self: 'Self-pay',
+      ok: 'OK',
+      close: 'Close',
+      thanks: 'Thanks',
+    },
+    'cmn-Hans-CN': {
+      pm: '下午',
+      ins: '日本医保',
+      travel: '旅行险',
+      self: '自费',
+      ok: '好的',
+      close: '知道了',
+      thanks: '感谢',
+    },
+    'yue-Hant-HK': {
+      pm: '下晝',
+      ins: '日本醫保',
+      travel: '旅遊保',
+      self: '自費',
+      ok: '好呀',
+      close: '知道',
+      thanks: '多謝',
+    },
+    'ko-KR': {
+      pm: '오후',
+      ins: '일본보험',
+      travel: '여행보험',
+      self: '자비',
+      ok: '네',
+      close: '확인',
+      thanks: '감사',
+    },
+    'fr-FR': {
+      pm: 'Après-midi',
+      ins: 'Assur. JP',
+      travel: 'Voyage',
+      self: 'Sans assur.',
+      ok: 'D’accord',
+      close: 'Compris',
+      thanks: 'Merci',
+    },
+  };
+  const tags = tagsByLocale[effectiveLocale] ?? tagsByLocale['en-US'];
+
   if (receptionistCount === 0) {
     const t0 = localizedTurn0[effectiveLocale];
     return {
-      receptionistJa:
-        'お電話ありがとうございます。EchoBridge Care 模擬クリニックでございます。初診のご予約ですね。明日の午前10時30分、または午後2時30分に空きがございますが、ご都合はいかがでしょうか？',
+      receptionistJa: isDefaultSandbox
+        ? 'お電話ありがとうございます。EchoBridge Care 模擬クリニックでございます。初診のご予約ですね。明日の午前10時30分、または午後2時30分に空きがございますが、ご都合はいかがでしょうか？'
+        : `${displayNameJa}（AI模擬受付）でございます。お電話ありがとうございます。初診のご予約ですね。明日の午前10時30分、または午後2時30分に空きがございますが、ご都合はいかがでしょうか？`,
       receptionistEn: t0?.receptionistUser ?? localizedTurn0['en-US'].receptionistUser,
       isReservationConfirmed: false,
       suggestions: t0
         ? [
             { text: '明日の午前10時30分でお願いいたします。', displayText: t0.choices[0], tag: '10:30' },
             { text: '明日の午後2時30分でお願いいたします。', displayText: t0.choices[1], tag: '14:30' },
-            { text: '本日の夕方に空きはございますでしょうか？', displayText: t0.choices[2], tag: 'PM' },
+            { text: '本日の夕方に空きはございますでしょうか？', displayText: t0.choices[2], tag: tags.pm },
           ]
         : [
             {
@@ -270,30 +609,30 @@ function buildClientFallbackReception(
     const t1 = localizedTurn1[effectiveLocale];
     return {
       receptionistJa:
-        'かしこまりました。ご希望の日時でご予約をお取りいたします。当日はマイナンバーカード（または健康保険資格確認書・パスポート等）とお薬手帳をお持ちください。',
+        'かしこまりました。ご希望の日時でご予約をお取りいたします。健康保険証（または資格確認書）はお持ちですか？観光などで保険証がない場合は、パスポートとお支払い手段をご持参ください。',
       receptionistEn: t1?.receptionistUser ?? localizedTurn1['en-US'].receptionistUser,
       isReservationConfirmed: false,
       suggestions: t1
         ? [
-            { text: '承知いたしました。持ち物を持って伺います。', displayText: t1.choices[0], tag: 'OK' },
-            { text: 'クリニックの住所を教えていただけますか？', displayText: t1.choices[1], tag: 'Map' },
-            { text: '予約時間の何分前に伺えばよろしいでしょうか？', displayText: t1.choices[2], tag: 'Time' },
+            { text: '健康保険証（または資格確認書）を持参します。', displayText: t1.choices[0], tag: tags.ins },
+            { text: '観光客のためパスポートと海外旅行保険証を持参します。', displayText: t1.choices[1], tag: tags.travel },
+            { text: '保険未加入のためパスポート持参で自費診療を希望します。', displayText: t1.choices[2], tag: tags.self },
           ]
         : [
             {
-              text: '承知いたしました。持ち物を持って伺います。',
-              displayText: '承知いたしました。持ち物を持って伺います。',
-              tag: '持ち物了解',
+              text: '健康保険証（または資格確認書）を持参します。',
+              displayText: '健康保険証（または資格確認書）を持参します',
+              tag: '健康保険証',
             },
             {
-              text: 'クリニックの詳しい場所を教えていただけますか？',
-              displayText: 'クリニックの詳しい場所を教えていただけますか？',
-              tag: '場所確認',
+              text: '観光客のためパスポートと海外旅行保険証を持参します。',
+              displayText: '観光客のためパスポートと海外旅行保険証を持参します',
+              tag: '旅行保険',
             },
             {
-              text: '何分前に受付へ伺えばよろしいでしょうか？',
-              displayText: '何分前に受付へ伺えばよろしいでしょうか？',
-              tag: '受付時間',
+              text: '保険未加入のためパスポート持参で自費診療を希望します。',
+              displayText: '保険未加入のためパスポート持参で自費診療を希望します',
+              tag: '自費・パスポート',
             },
           ],
       ai: fallbackAi,
@@ -302,15 +641,14 @@ function buildClientFallbackReception(
 
   const t2 = localizedTurn2[effectiveLocale];
   return {
-    receptionistJa:
-      'ご予約が完了いたしました。当院は東京都千代田区丸の内1-9-1 丸の内メディカルプラザ3階でございます。お気をつけてお越しくださいませ。',
+    receptionistJa: `ご予約が完了いたしました。当院は${resolvedAddressJa}でございます。お気をつけてお越しくださいませ。`,
     receptionistEn: t2?.receptionistUser ?? localizedTurn2['en-US'].receptionistUser,
     isReservationConfirmed: true,
     suggestions: t2
       ? [
-          { text: 'ありがとうございます。明日よろしくお願いいたします。', displayText: t2.choices[0], tag: 'OK' },
-          { text: '場所を確認して伺います。失礼いたします。', displayText: t2.choices[1], tag: 'Close' },
-          { text: '丁寧にご案内いただき助かりました。ありがとうございます。', displayText: t2.choices[2], tag: 'Thanks' },
+          { text: 'ありがとうございます。明日よろしくお願いいたします。', displayText: t2.choices[0], tag: tags.ok },
+          { text: '場所を確認して伺います。失礼いたします。', displayText: t2.choices[1], tag: tags.close },
+          { text: '丁寧にご案内いただき助かりました。ありがとうございます。', displayText: t2.choices[2], tag: tags.thanks },
         ]
       : [
           {
@@ -340,64 +678,197 @@ function buildClientFallbackReception(
  */
 export function SandboxCallView({
   intent,
+  japaneseGreeting,
   voice,
-  onExit,
   clinic,
+  clinicName,
   symptomsMemo,
   preferredSlots,
   departmentLabel,
   originLocation,
   onAiMeta,
-  onOpenStep5Simulation,
+  onPhaseChange,
 }: SandboxCallViewProps) {
   const { userLanguage, userLocale } = useUserLanguage();
   const isEn = userLanguage === 'en';
   const uiCopy = getSandboxUiCopy(userLocale);
+  const sharedCopy = getSharedUiCopy(userLocale);
+  const voiceCopy = getVoiceInputUiCopy(userLocale);
   const guideCopy = getGuideCoachCopy(userLocale);
+  const wizardCopyLocal = getWizardUiCopy(userLocale);
   const localePreset = getLocalePreset(userLocale);
   const activeClinic = clinic ?? SANDBOX_CLINIC;
+  const isLocalizedSandbox =
+    Boolean(activeClinic.isSandbox) && userLocale !== 'ja-JP' && userLocale !== 'en-US';
+  const defaultDisplayClinicName = isLocalizedSandbox
+    ? wizardCopyLocal.sandboxName
+    : isEn && activeClinic.nameEn
+      ? activeClinic.nameEn
+      : activeClinic.name;
+  const trimmedClinicNameOverride = clinicName?.trim() ?? '';
+  const isGenericSandboxOverride =
+    !trimmedClinicNameOverride || /EchoBridge Care/i.test(trimmedClinicNameOverride);
+  const matchesSelectedClinicName =
+    !trimmedClinicNameOverride ||
+    trimmedClinicNameOverride === defaultDisplayClinicName ||
+    trimmedClinicNameOverride === activeClinic.name ||
+    (Boolean(activeClinic.nameEn) && trimmedClinicNameOverride === activeClinic.nameEn) ||
+    (Boolean(activeClinic.isSandbox) && isGenericSandboxOverride);
+  const hasCustomClinicName = !matchesSelectedClinicName;
+  const effectiveClinicName = hasCustomClinicName
+    ? trimmedClinicNameOverride
+    : defaultDisplayClinicName;
+  const rawEffectiveClinicAddress = isLocalizedSandbox
+    ? wizardCopyLocal.sandboxAddress
+    : isEn && activeClinic.addressEn
+      ? activeClinic.addressEn
+      : activeClinic.address;
+  const effectiveClinicAddress =
+    userLocale !== 'ja-JP'
+      ? normalizeRomanizedAddressMacrons(
+          formatAddressFloorForLocale(
+            localizeJapaneseDomesticAddressForLocale(rawEffectiveClinicAddress, userLocale),
+            userLocale,
+          ),
+        )
+      : rawEffectiveClinicAddress;
+  const clinicLang = detectClinicLanguageFromLocation({
+    clinicName: hasCustomClinicName
+      ? trimmedClinicNameOverride
+      : [activeClinic.name, activeClinic.nameEn].filter(Boolean).join(' '),
+    clinicAddress: hasCustomClinicName
+      ? effectiveClinicAddress
+      : [activeClinic.address, activeClinic.addressEn].filter(Boolean).join(' '),
+    isSandbox: Boolean(activeClinic.isSandbox) && !hasCustomClinicName,
+  });
+  const effectiveClinicNameJa = clinicLang.isOverseas
+    ? effectiveClinicName
+    : activeClinic.isSandbox && !hasCustomClinicName
+      ? SANDBOX_CLINIC.name
+      : normalizeJapaneseDomesticClinicName(
+          hasCustomClinicName ? trimmedClinicNameOverride : activeClinic.name,
+        );
+  const effectiveClinicAddressJa = clinicLang.isOverseas
+    ? effectiveClinicAddress
+    : activeClinic.isSandbox && !hasCustomClinicName
+      ? SANDBOX_CLINIC.address
+      : normalizeJapaneseDomesticAddress(
+          hasCustomClinicName ? effectiveClinicAddress : activeClinic.address,
+        );
+  const isSameClinicAndUserLanguage = clinicLang.clinicLocale === userLocale;
+  const effectiveClinicPhone = activeClinic.phone?.trim() || uiCopy.sandboxPhoneFallback;
   const customPhrases = useCareCustomPhrases();
   const standardQuickPhrases = getSandboxQuickPhrases6(userLocale);
+  const speechProgress = useSyncExternalStore(
+    subscribeCareSpeechProgress,
+    getCareSpeechProgressSnapshot,
+    getServerCareSpeechProgressSnapshot,
+  );
 
   const [phase, setPhase] = useState<'in_call' | 'summarizing' | 'completed'>('in_call');
-  const [completedPage, setCompletedPage] = useState<1 | 2>(1);
-  const [showStep4Reminder, setShowStep4Reminder] = useState(false);
-  const [expandCompletedStep5, setExpandCompletedStep5] = useState(false);
+  const { isKeyboardOpen, resetViewportScroll } = useVisualViewportHeight(
+    phase === 'in_call',
+  );
 
-  // Twilio 3モード切替状態（初期表示は既存ローカルテスト互換のため local_simulated）
-  const [callMode, setCallMode] = useState<TwilioCallMode>('local_simulated');
-  const [twilioSessionId, setTwilioSessionId] = useState<string | null>(null);
-  const [whitelistTargetPhone, setWhitelistTargetPhone] = useState('');
-  const [whitelistError, setWhitelistError] = useState<string | null>(null);
-  const [twilioFallbackNotice, setTwilioFallbackNotice] = useState<string | null>(null);
+  useEffect(() => {
+    onPhaseChange?.(phase);
+    if (phase !== 'in_call') {
+      resetViewportScroll();
+    }
+  }, [phase, onPhaseChange, resetViewportScroll]);
 
   const [isDialing, setIsDialing] = useState<boolean>(() => process.env.NODE_ENV !== 'test');
   const [turns, setTurns] = useState<SandboxTurn[]>([]);
   const [suggestions, setSuggestions] = useState<SuggestionItem[]>([]);
   const [isSuggestionsOpen, setIsSuggestionsOpen] = useState(false);
-  const [isBotThinking, setIsBotThinking] = useState(false);
+  const [hasInteractedWithSuggestions, setHasInteractedWithSuggestions] = useState(false);
+  const [turnPhase, setTurnPhase] = useState<
+    'booting' | 'idle' | 'patient_speaking' | 'clinic_thinking' | 'clinic_speaking'
+  >('booting');
+  const isBotThinking =
+    turnPhase === 'booting' ||
+    turnPhase === 'patient_speaking' ||
+    turnPhase === 'clinic_thinking';
+  const [isSubmittingTurn, setIsSubmittingTurn] = useState(false);
   const [isSpeaking, setIsSpeaking] = useState(false);
-  const [ttsEnabled, setTtsEnabled] = useState(true);
+  const [streamingTurn, setStreamingTurn] = useState<{ turnId: string; ratio: number } | null>(null);
+  const [ttsEnabled, setTtsEnabled] = useState<boolean>(() => !isCareTtsMuted());
+  const ttsEnabledRef = useRef(!isCareTtsMuted());
   const [isReservationConfirmed, setIsReservationConfirmed] = useState(false);
   const [isSavedPhrasesOpen, setIsSavedPhrasesOpen] = useState(false);
   const [inputText, setInputText] = useState('');
-  const [isVoiceRecording, setIsVoiceRecording] = useState(false);
-  const [voiceUnsupportedNotice, setVoiceUnsupportedNotice] = useState<string | null>(null);
   const [isPolishing, setIsPolishing] = useState(false);
   const [appointmentResult, setAppointmentResult] = useState<AppointmentResult | null>(null);
+  const [isCalendarPreviewOpen, setIsCalendarPreviewOpen] = useState(true);
   const [savedReservationLocally, setSavedReservationLocally] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [latestAi, setLatestAi] = useState<AiMeta | null>(null);
 
+  const showPatientSpeechProgress =
+    turnPhase !== 'clinic_speaking' &&
+    ((turnPhase === 'patient_speaking' && isSpeaking) ||
+      (speechProgress.speaking && speechProgress.speaker === 'patient'));
+
+  const isProviderSpeakingOrStreaming =
+    turnPhase === 'clinic_speaking' ||
+    streamingTurn !== null ||
+    (speechProgress.speaking && speechProgress.speaker === 'provider');
+
+  const isInputDockHidden =
+    isReservationConfirmed ||
+    isDialing ||
+    isSubmittingTurn ||
+    turnPhase !== 'idle' ||
+    isSpeaking ||
+    isProviderSpeakingOrStreaming ||
+    showPatientSpeechProgress;
+
+  const latestPatientTurnId =
+    [...turns].reverse().find((t) => t.sender === 'patient')?.id ?? null;
+
+  const voiceInput = useCareVoiceInput({
+    lang: userLocale,
+    uiLocale: userLocale,
+    disabled: isBotThinking || isDialing,
+    onTranscript: (text) => {
+      polishRequestSeqRef.current += 1;
+      setInputText((prev) => appendVoiceTranscript(prev, text, MAX_PATIENT_TEXT_LENGTH));
+    },
+  });
+
   const isMountedRef = useRef(true);
   const bootPromiseRef = useRef<Promise<void> | null>(null);
-  const speechSessionRef = useRef<BrowserSpeechSession | null>(null);
   const turnSeqRef = useRef(0);
+  const turnGenRef = useRef(0);
+  const polishRequestSeqRef = useRef(0);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const stopRingtoneRef = useRef<(() => void) | null>(null);
+  const typingTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const lastSavedReservationIdRef = useRef<string | null>(null);
+  const logContainerRef = useRef<HTMLDivElement>(null);
   const logEndRef = useRef<HTMLDivElement>(null);
   const onAiMetaRef = useRef(onAiMeta);
   useEffect(() => {
     onAiMetaRef.current = onAiMeta;
   }, [onAiMeta]);
+
+  const stopDialingRingtone = useCallback(() => {
+    if (stopRingtoneRef.current) {
+      stopRingtoneRef.current();
+      stopRingtoneRef.current = null;
+    }
+    stopOutgoingRingtone();
+  }, []);
+
+  const stopTypingStream = useCallback((snapToFull = true) => {
+    if (typingTimerRef.current) {
+      clearInterval(typingTimerRef.current);
+      typingTimerRef.current = null;
+    }
+    if (snapToFull) {
+      setStreamingTurn(null);
+    }
+  }, []);
 
   const reportAiMeta = useCallback((ai: AiMeta | undefined) => {
     if (!ai) return;
@@ -410,27 +881,49 @@ export function SandboxCallView({
     return `sb-${turnSeqRef.current}`;
   };
 
-  const speakJapanese = useCallback(
-    async (textJa: string, speakerVoice: SpeechVoice) => {
-      if (!ttsEnabled) return;
+  const speakJapaneseUntilEnd = useCallback(
+    async (
+      textJa: string,
+      speakerVoice: SpeechVoice,
+      speakerRole: CareSpeechSpeaker,
+      onProgress?: (ratio: number) => void,
+    ) => {
+      if (!ttsEnabledRef.current) {
+        onProgress?.(1);
+        return;
+      }
       setIsSpeaking(true);
-      await speakCareText(textJa, {
+      await speakCareTextUntilEnd(textJa, {
         voice: speakerVoice,
-        lang: 'ja-JP',
+        lang: clinicLang.ttsLanguageCode,
+        speaker: speakerRole,
+        interrupt: false,
+        onStart: () => {
+          if (isMountedRef.current) setIsSpeaking(true);
+        },
+        onProgress,
         onEnd: () => {
-          if (isMountedRef.current) setIsSpeaking(false);
+          if (isMountedRef.current && !hasPendingCareSpeech()) {
+            setIsSpeaking(false);
+          }
         },
       });
+      if (isMountedRef.current && !hasPendingCareSpeech()) {
+        setIsSpeaking(false);
+      }
     },
-    [ttsEnabled],
+    [clinicLang.ttsLanguageCode],
   );
 
-  const fetchReceptionTurn = useCallback(
-    async (historySnapshot: SandboxTurn[]) => {
-      if (!isMountedRef.current) return;
-      setIsBotThinking(true);
-      setErrorMessage(null);
-      let data: SandboxReceptionResponse;
+  const requestReceptionPayload = useCallback(
+    async (historySnapshot: SandboxTurn[]): Promise<SandboxReceptionResponse> => {
+      const cleanedPreferredSlots = (preferredSlots ?? []).map((s) => s.trim()).filter(Boolean);
+      const clinicNameForReception = clinicLang.isOverseas
+        ? effectiveClinicName
+        : effectiveClinicNameJa;
+      const clinicAddressForReception = clinicLang.isOverseas
+        ? effectiveClinicAddress
+        : effectiveClinicAddressJa;
       try {
         const res = await fetch('/api/sandbox-reception', {
           method: 'POST',
@@ -438,183 +931,213 @@ export function SandboxCallView({
           body: JSON.stringify({
             action: 'turn',
             intent,
+            clinicName: clinicNameForReception,
+            clinicNameEn: effectiveClinicName,
+            clinicAddress: clinicAddressForReception,
+            clinicAddressEn: effectiveClinicAddress,
+            clinicLocale: clinicLang.clinicLocale,
+            isOverseasClinic: clinicLang.isOverseas,
+            preferredSlots: cleanedPreferredSlots,
             history: historySnapshot,
             userLanguage,
             userLocale,
           }),
         });
         if (!res.ok) throw new Error('sandbox_turn_failed');
-        data = (await res.json()) as SandboxReceptionResponse;
+        return (await res.json()) as SandboxReceptionResponse;
       } catch {
         // 通信エラー時も決して停止させず、即座にローカルフォールバック応答へ切り替えて会話を継続する
-        data = buildClientFallbackReception(historySnapshot, userLanguage, userLocale);
+        return buildClientFallbackReception(
+          historySnapshot,
+          userLanguage,
+          userLocale,
+          clinicNameForReception,
+          clinicAddressForReception,
+          clinicLang,
+          effectiveClinicName,
+          effectiveClinicAddress,
+        );
+      }
+    },
+    [
+      clinicLang,
+      effectiveClinicAddress,
+      effectiveClinicAddressJa,
+      effectiveClinicName,
+      effectiveClinicNameJa,
+      intent,
+      preferredSlots,
+      userLanguage,
+      userLocale,
+    ],
+  );
+
+  const runTurnExchange = useCallback(
+    async (historySnapshot: SandboxTurn[], patientUtteranceJa?: string) => {
+      if (!isMountedRef.current) return;
+      const myGen = ++turnGenRef.current;
+      setErrorMessage(null);
+
+      // TTS音声再生中であっても裏側で AI 応答生成を先行開始しておく
+      let payloadSettled = false;
+      const payloadPromise = requestReceptionPayload(historySnapshot).finally(() => {
+        payloadSettled = true;
+      });
+
+      if (ttsEnabledRef.current && patientUtteranceJa?.trim()) {
+        setTurnPhase('patient_speaking');
+        await speakJapaneseUntilEnd(patientUtteranceJa.trim(), voice, 'patient');
+        if (!isMountedRef.current || myGen !== turnGenRef.current) return;
       }
 
-      if (!isMountedRef.current) return;
+      if (!payloadSettled) {
+        setTurnPhase('clinic_thinking');
+      }
+
+      const data = await payloadPromise;
+      if (!isMountedRef.current || myGen !== turnGenRef.current) return;
+
+      // 患者発話の読み上げ完了後（または音声OFF時は即時）にクリニック吹き出しを追加し、1文字ずつストリーミング表示
       reportAiMeta(data.ai);
+      stopTypingStream(true);
+      const safeReceptionistEn = isSameClinicAndUserLanguage
+        ? data.receptionistJa
+        : clinicLang.clinicLocale === 'ja-JP' &&
+            userLocale !== 'ja-JP' &&
+            isUntranslatedJapaneseForLocale(data.receptionistEn, data.receptionistJa, userLocale)
+          ? translateJapaneseMedicalFallback(data.receptionistJa, userLocale, 'receptionist')
+          : data.receptionistEn;
       const botTurn: SandboxTurn = {
         id: nextId(),
         sender: 'receptionist',
         textJa: data.receptionistJa,
-        textEn: data.receptionistEn,
+        textEn: isSameClinicAndUserLanguage ? undefined : safeReceptionistEn,
       };
-      setTurns((prev) => [...prev, botTurn]);
-      setSuggestions(data.suggestions);
+
+      if (ttsEnabledRef.current) {
+        setStreamingTurn({ turnId: botTurn.id, ratio: 0 });
+        setTurns((prev) => [...prev, botTurn]);
+        setTurnPhase('clinic_speaking');
+        await speakJapaneseUntilEnd(data.receptionistJa, 'female', 'provider', (ratio) => {
+          if (!isMountedRef.current || myGen !== turnGenRef.current) return;
+          setStreamingTurn((prev) =>
+            prev && prev.turnId === botTurn.id
+              ? { turnId: botTurn.id, ratio: Math.max(prev.ratio, ratio) }
+              : prev,
+          );
+        });
+        if (isMountedRef.current) {
+          setStreamingTurn((prev) => (prev?.turnId === botTurn.id ? null : prev));
+        }
+        if (!isMountedRef.current || myGen !== turnGenRef.current) return;
+      } else {
+        setTurns((prev) => [...prev, botTurn]);
+        const primaryText =
+          userLocale !== 'ja-JP' && botTurn.textEn ? botTurn.textEn : botTurn.textJa;
+        const totalChars = Math.max(1, Array.from(primaryText).length);
+        let revealed = 1;
+        setStreamingTurn({ turnId: botTurn.id, ratio: revealed / totalChars });
+        typingTimerRef.current = setInterval(() => {
+          if (!isMountedRef.current || myGen !== turnGenRef.current) {
+            stopTypingStream(false);
+            return;
+          }
+          revealed += 1;
+          if (revealed >= totalChars) {
+            stopTypingStream(true);
+          } else {
+            setStreamingTurn((prev) =>
+              prev && prev.turnId === botTurn.id
+                ? { turnId: botTurn.id, ratio: revealed / totalChars }
+                : prev,
+            );
+          }
+        }, TTS_OFF_CHAR_INTERVAL_MS);
+      }
+
+      // クリニック音声の完了後（または音声OFF時は即時）に 3択候補と予約確定案内を表示
+      setSuggestions(
+        isSameClinicAndUserLanguage
+          ? data.suggestions.map((s) => ({ ...s, displayText: s.text }))
+          : data.suggestions,
+      );
       setIsSuggestionsOpen(false);
       if (data.isReservationConfirmed) {
         setIsReservationConfirmed(true);
       }
-      setIsBotThinking(false);
-      void speakJapanese(data.receptionistJa, 'female');
+      setTurnPhase('idle');
     },
-    [intent, reportAiMeta, speakJapanese, userLanguage, userLocale],
+    [
+      clinicLang.clinicLocale,
+      isSameClinicAndUserLanguage,
+      reportAiMeta,
+      requestReceptionPayload,
+      speakJapaneseUntilEnd,
+      stopTypingStream,
+      userLocale,
+      voice,
+    ],
   );
-
-  const startTwilioCallForMode = async (
-    requestedMode: TwilioCallMode,
-    targetPhoneOverride?: string,
-  ) => {
-    setWhitelistError(null);
-    setTwilioFallbackNotice(null);
-    setErrorMessage(null);
-
-    if (requestedMode === 'local_simulated') {
-      setCallMode('local_simulated');
-      setTwilioSessionId(null);
-      return;
-    }
-
-    setIsDialing(true);
-    try {
-      const res = await fetch('/api/twilio/call', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          mode: requestedMode,
-          userLocale,
-          symptomsSummary: symptomsMemo?.trim() || intent.trim(),
-          preferredSlot: preferredSlots?.find((s) => s.trim()) || '',
-          clinicName: activeClinic.name,
-          targetPhone: (targetPhoneOverride ?? whitelistTargetPhone).trim(),
-        }),
-      });
-
-      const body = (await res.json().catch(() => ({}))) as {
-        session?: TwilioCallSessionState;
-        error?: string;
-        message?: string;
-      };
-
-      if (res.status === 403 || body.error === 'phone_not_whitelisted') {
-        const blockedByLocale = {
-          'ja-JP': '未許可番号ブロック：ALLOWED_TEST_PHONES に登録されていない番号へは発信できません。',
-          'en-US': 'Blocked: This phone number is not listed in ALLOWED_TEST_PHONES.',
-          'cmn-Hans-CN': '未授权号码拦截：不在 ALLOWED_TEST_PHONES 白名单内的号码无法拨打。',
-          'yue-Hant-HK': '未授權號碼攔截：唔喺 ALLOWED_TEST_PHONES 白名單內嘅號碼無法撥出。',
-          'ko-KR': '미허용 번호 차단: ALLOWED_TEST_PHONES 목록에 없는 번호로는 발신할 수 없습니다.',
-          'fr-FR': 'Bloqué : ce numéro ne figure pas dans ALLOWED_TEST_PHONES.',
-        }[userLocale];
-        setWhitelistError(body.message || blockedByLocale);
-        setIsDialing(false);
-        return;
-      }
-
-      if (!res.ok || !body.session) {
-        throw new Error('twilio_initiation_failed');
-      }
-
-      const session = body.session;
-      setCallMode(session.mode);
-      setTwilioSessionId(session.mode === 'local_simulated' ? null : session.sessionId);
-      setTurns(session.turns);
-      setSuggestions(session.suggestions);
-      setIsReservationConfirmed(session.isReservationConfirmed);
-
-      if (session.fallbackApplied) {
-        setTwilioFallbackNotice(uiCopy.fallbackSimulatedNotice);
-      }
-    } catch {
-      setCallMode('local_simulated');
-      setTwilioSessionId(null);
-      setTwilioFallbackNotice(uiCopy.fallbackSimulatedNotice);
-    } finally {
-      if (isMountedRef.current) {
-        setIsDialing(false);
-      }
-    }
-  };
-
-  const handleSelectCallMode = (nextMode: TwilioCallMode) => {
-    setWhitelistError(null);
-    setTwilioFallbackNotice(null);
-    setCallMode(nextMode);
-    if (nextMode === 'ai_clinic_pstn') {
-      void startTwilioCallForMode('ai_clinic_pstn');
-    } else if (nextMode === 'local_simulated') {
-      setTwilioSessionId(null);
-    }
-  };
-
-  // PSTN 実通話セッション中のリアルタイム会話同期ポーリング
-  useEffect(() => {
-    if (!twilioSessionId || callMode === 'local_simulated' || phase !== 'in_call') {
-      return;
-    }
-    const timer = setInterval(async () => {
-      try {
-        const res = await fetch(
-          `/api/twilio/call?sessionId=${encodeURIComponent(twilioSessionId)}`,
-        );
-        if (!res.ok) return;
-        const data = (await res.json()) as { session?: TwilioCallSessionState };
-        if (!data.session || !isMountedRef.current) return;
-        setTurns(data.session.turns);
-        setSuggestions(data.session.suggestions);
-        if (data.session.isReservationConfirmed) {
-          setIsReservationConfirmed(true);
-        }
-      } catch {
-        // Keep call active on transient poll errors
-      }
-    }, 2500);
-
-    return () => clearInterval(timer);
-  }, [callMode, phase, twilioSessionId]);
 
   // React Strict Mode（useEffect二重実行）のクリーンアップで初回接続がキャンセルされない Promise 直列初期化
   useEffect(() => {
     isMountedRef.current = true;
 
     if (!bootPromiseRef.current) {
-      const wizardCopyLocal = getWizardUiCopy(userLocale);
-      const jaPresets = getWizardUiCopy('ja-JP').slotPresets;
-      const mappedJaSlots = (preferredSlots ?? [])
-        .map((rawSlot) => {
-          const s = rawSlot.trim();
-          if (!s) return '';
-          if (hasJapaneseCharacters(s)) return s;
-          const idx = wizardCopyLocal.slotPresets.findIndex((p) => p === s);
-          if (idx >= 0) return jaPresets[idx] ?? '';
-          if (/earliest|au plus tôt|最早|가장 빠른/i.test(s)) {
-            return '最短（今から一番早い時間）';
-          }
-          if (
-            /within today|today\b|今天之内|今日之內|오늘 중|aujourd’hui|aujourd'hui/i.test(s) &&
-            !/am|pm|上午|下午|朝早|下晝|오전|오후|matin|après-midi/i.test(s)
-          ) {
-            return '今日中';
-          }
-          return '';
-        })
-        .filter(Boolean);
-      const jaPreferredSentence = formatJapanesePreferredTimesSentence(mappedJaSlots);
-      const japaneseIntentForGreeting =
-        intent && hasJapaneseCharacters(intent)
-          ? intent
-          : `昨日の夜から発熱と喉の痛みがあり、初診の予約をお願いしたいです。${
-              jaPreferredSentence ? ` ${jaPreferredSentence}` : ''
-            }`.trim();
-      const greetingJa = buildGreeting(japaneseIntentForGreeting, 'medical');
+      const mappedJaSlots = Array.from(
+        new Set(
+          (preferredSlots ?? [])
+            .map((rawSlot) => {
+              const s = rawSlot.trim();
+              if (!s) return '';
+              const localizedJa = localizePreferredSlot(s, 'ja-JP');
+              if (localizedJa && !hasNonJapaneseTextForHospitalSpeech(localizedJa)) {
+                return localizedJa;
+              }
+              const weekdayJa = translateWeekdaySlotToJapanese(s, userLocale);
+              return weekdayJa || '';
+            })
+            .filter(Boolean),
+        ),
+      );
+      const passedGreeting = stripRedundantCallOpeningApology(japaneseGreeting?.trim() ?? '');
+      const cleanRawIntent = stripRedundantCallOpeningApology(intent);
+      let greetingJa: string;
+      if (
+        passedGreeting &&
+        hasJapaneseCharacters(passedGreeting) &&
+        !hasNonJapaneseTextForHospitalSpeech(passedGreeting)
+      ) {
+        greetingJa = normalizeSentencePunctuation(buildGreeting(passedGreeting, 'medical'), 'ja-JP');
+      } else if (
+        userLocale === 'ja-JP' &&
+        cleanRawIntent &&
+        hasJapaneseCharacters(cleanRawIntent) &&
+        !hasNonJapaneseTextForHospitalSpeech(cleanRawIntent)
+      ) {
+        greetingJa = normalizeSentencePunctuation(buildGreeting(cleanRawIntent, 'medical'), 'ja-JP');
+      } else {
+        const symptomSummaryJa = sanitizePureJapaneseHospitalText(
+          symptomsMemo || cleanRawIntent,
+          '昨日の夜から発熱と喉の痛み',
+        );
+        const slotTuple: [string, string, string] = [
+          mappedJaSlots[0] ?? '最短（今から一番早い時間）',
+          mappedJaSlots[1] ?? '',
+          mappedJaSlots[2] ?? '',
+        ];
+        const jaMessage = buildWizardOpeningMessage({
+          symptoms: symptomSummaryJa,
+          department: 'ai_auto',
+          preferredSlots: slotTuple,
+          lang: 'ja',
+          locale: 'ja-JP',
+        });
+        greetingJa = normalizeSentencePunctuation(
+          buildGreeting(sanitizePureJapaneseHospitalText(jaMessage, symptomSummaryJa), 'medical'),
+          'ja-JP',
+        );
+      }
       const spokenPrefixByLocale: Record<string, (txt: string) => string> = {
         'en-US': (txt) => `(Spoken in polite Japanese): "${txt}"`,
         'cmn-Hans-CN': (txt) => `（已用礼貌日语向诊所转达）：“${txt}”`,
@@ -623,75 +1146,111 @@ export function SandboxCallView({
         'fr-FR': (txt) => `(Prononcé en japonais poli) : « ${txt} »`,
       };
       const defaultIntentByLocale: Record<string, string> = {
-        'en-US': 'I would like to book a first-visit appointment.',
-        'cmn-Hans-CN': '您好，我想预约初诊。',
-        'yue-Hant-HK': '你好，我想預約初診。',
-        'ko-KR': '초진 예약을 부탁드립니다.',
-        'fr-FR': 'Je souhaiterais prendre un premier rendez-vous.',
+        'en-US': 'I am calling via an AI voice assistant to book a first-visit appointment.',
+        'cmn-Hans-CN': '我通过AI语音助手致电，想预约初诊。',
+        'yue-Hant-HK': '我透過AI語音助手致電，想預約初診。',
+        'ko-KR': 'AI 음성 어시스턴트를 통해 초진 예약을 부탁드립니다.',
+        'fr-FR': 'J’appelle via un assistant vocal IA pour prendre un premier rendez-vous.',
       };
       const fmtGreetingNote = spokenPrefixByLocale[userLocale];
       const fallbackDisplayIntent =
-        defaultIntentByLocale[userLocale] ?? 'I would like to book a first-visit appointment.';
+        defaultIntentByLocale[userLocale] ??
+        'I am calling via an AI voice assistant to book a first-visit appointment.';
+      const overseasOpeningByLocale: Record<Exclude<ClinicSpokenLocale, 'ja-JP'>, string> = {
+        'zh-TW': '我透過AI語音助手致電，想預約初診掛號。',
+        'yue-Hant-HK': '我透過AI語音助手致電，想預約初診。',
+        'cmn-Hans-CN': '我通过AI语音助手致电，想预约初诊挂号。',
+        'ko-KR': 'AI 음성 어시스턴트를 통해 초진 예약을 문의드립니다.',
+        'fr-FR': 'J’appelle via un assistant vocal IA pour prendre un premier rendez-vous.',
+        'en-US': 'I am calling via an AI voice assistant to book a first-visit appointment.',
+      };
+      const openingClinicText = clinicLang.isOverseas
+        ? isSameClinicAndUserLanguage && cleanRawIntent
+          ? normalizeSentencePunctuation(cleanRawIntent, userLocale)
+          : overseasOpeningByLocale[
+              clinicLang.clinicLocale === 'ja-JP' ? 'en-US' : clinicLang.clinicLocale
+            ]
+        : greetingJa;
+      const safeDisplayIntent = normalizeSentencePunctuation(
+        cleanRawIntent || fallbackDisplayIntent,
+        userLocale,
+      );
+      const openingUserNote = isSameClinicAndUserLanguage
+        ? undefined
+        : clinicLang.isOverseas
+          ? safeDisplayIntent
+          : fmtGreetingNote
+            ? fmtGreetingNote(safeDisplayIntent)
+            : isEn
+              ? `(Spoken in polite Japanese): "${safeDisplayIntent}"`
+              : undefined;
       const openingTurn: SandboxTurn = {
         id: nextId(),
         sender: 'patient',
-        textJa: greetingJa,
-        textEn: fmtGreetingNote
-          ? fmtGreetingNote(intent || fallbackDisplayIntent)
-          : isEn
-          ? `(Spoken in polite Japanese): "${intent || fallbackDisplayIntent}"`
-          : undefined,
+        textJa: openingClinicText,
+        textEn: openingUserNote,
         origin: 'greeting',
       };
 
       bootPromiseRef.current = (async () => {
         if (process.env.NODE_ENV !== 'test') {
-          await new Promise<void>((resolve) => setTimeout(resolve, 800));
+          if (ttsEnabledRef.current && !isOutgoingRingtoneActive()) {
+            stopRingtoneRef.current = startOutgoingRingtone();
+          }
+          const dialingWaitMs = ttsEnabledRef.current
+            ? DIALING_DURATION_TTS_ON_MS
+            : DIALING_DURATION_TTS_OFF_MS;
+          await new Promise<void>((resolve) => setTimeout(resolve, dialingWaitMs));
+          stopDialingRingtone();
         } else {
           await Promise.resolve();
         }
         if (!isMountedRef.current) return;
         setIsDialing(false);
         setTurns([openingTurn]);
-        await fetchReceptionTurn([openingTurn]);
+        await runTurnExchange([openingTurn], openingTurn.textJa);
       })();
     }
 
     return () => {
       isMountedRef.current = false;
-      speechSessionRef.current?.abort();
+      turnGenRef.current += 1;
+      stopDialingRingtone();
+      stopTypingStream(false);
       stopCareSpeech();
     };
-  }, [fetchReceptionTurn, intent, isEn, preferredSlots, userLocale]);
+  }, [
+    clinicLang,
+    intent,
+    japaneseGreeting,
+    isEn,
+    isSameClinicAndUserLanguage,
+    preferredSlots,
+    runTurnExchange,
+    stopDialingRingtone,
+    stopTypingStream,
+    userLocale,
+  ]);
 
   useEffect(() => {
-    logEndRef.current?.scrollIntoView?.({ behavior: 'smooth' });
-  }, [turns, isBotThinking, isDialing]);
-
-  const handleToggleVoiceInput = () => {
-    if (isVoiceRecording) {
-      speechSessionRef.current?.stop();
-      return;
+    const container = logContainerRef.current;
+    if (container) {
+      container.scrollTop = container.scrollHeight;
     }
-    if (!isBrowserSpeechRecognitionSupported()) {
-      setVoiceUnsupportedNotice(uiCopy.voiceUnsupportedNotice);
-      return;
+    if (!streamingTurn) {
+      logEndRef.current?.scrollIntoView?.({ behavior: 'smooth' });
     }
-    setVoiceUnsupportedNotice(null);
-    setIsVoiceRecording(true);
-    const session = startBrowserSpeechRecognition({
-      lang: localePreset.sttBcp47,
-      onInterim: (text) => setInputText(text),
-      onFinal: (text) => setInputText(text),
-      onError: () => setIsVoiceRecording(false),
-      onEnd: () => setIsVoiceRecording(false),
-    });
-    if (!session) {
-      setIsVoiceRecording(false);
-      return;
-    }
-    speechSessionRef.current = session;
-  };
+  }, [
+    turns,
+    turnPhase,
+    isDialing,
+    streamingTurn,
+    suggestions.length,
+    isReservationConfirmed,
+    showPatientSpeechProgress,
+    isInputDockHidden,
+    isKeyboardOpen,
+  ]);
 
   const sendPatientTurn = async (
     textJa: string,
@@ -699,39 +1258,15 @@ export function SandboxCallView({
     origin: SandboxTurn['origin'] = 'suggestion',
   ) => {
     if (!textJa.trim() || isBotThinking || isDialing) return;
-    triggerHaptic(origin === 'suggestion' ? 'confirm' : 'tap');
-
-    // PSTN 実回線セッション中：Twilio セッションの <Say language="ja-JP"> キューへ即時反映
-    if (twilioSessionId && callMode !== 'local_simulated') {
-      setIsBotThinking(true);
-      setInputText('');
-      setIsSuggestionsOpen(false);
-      try {
-        const res = await fetch('/api/twilio/call', {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            action: 'reply',
-            sessionId: twilioSessionId,
-            patientText: textJa.trim(),
-            alreadyJapanese: true,
-          }),
-        });
-        if (res.ok) {
-          const data = (await res.json()) as { session?: TwilioCallSessionState };
-          if (data.session) {
-            setTurns(data.session.turns);
-            setSuggestions(data.session.suggestions);
-            if (data.session.isReservationConfirmed) {
-              setIsReservationConfirmed(true);
-            }
-          }
-        }
-      } finally {
-        if (isMountedRef.current) setIsBotThinking(false);
-      }
-      return;
+    unlockCareAudio();
+    if (turnPhase === 'clinic_speaking') {
+      turnGenRef.current += 1;
+      stopTypingStream(true);
+      stopCareSpeech();
+      setIsSpeaking(false);
     }
+    triggerHaptic(origin === 'suggestion' ? 'confirm' : 'tap');
+    setHasInteractedWithSuggestions(true);
 
     const patientTurn: SandboxTurn = {
       id: nextId(),
@@ -745,65 +1280,96 @@ export function SandboxCallView({
     setSuggestions([]);
     setIsSuggestionsOpen(false);
     setInputText('');
+    setTurnPhase(ttsEnabledRef.current ? 'patient_speaking' : 'clinic_thinking');
 
-    if (ttsEnabled) {
-      await speakCareText(patientTurn.textJa, { voice, lang: 'ja-JP' });
-    }
-    await fetchReceptionTurn(updated);
+    await runTurnExchange(updated, patientTurn.textJa);
   };
 
   const handleSendSavedCustomPhrase = async (rawPhrase: string) => {
     const cleaned = rawPhrase.trim();
-    if (!cleaned || isBotThinking || isDialing || isPolishing) return;
+    if (!cleaned || isBotThinking || isDialing || isPolishing || isSubmittingTurn) return;
+    unlockCareAudio();
+    polishRequestSeqRef.current += 1;
     setIsSavedPhrasesOpen(false);
+    setIsSubmittingTurn(true);
 
-    if (isEn && !hasJapaneseCharacters(cleaned)) {
-      setIsPolishing(true);
-      try {
-        const res = await fetch('/api/sandbox-reception', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            action: 'polish',
-            text: cleaned,
-            userLanguage,
-            userLocale,
-          }),
-        });
-        if (res.ok) {
-          const data = (await res.json()) as {
-            japaneseMedicalText: string;
-            englishText: string;
-            ai?: AiMeta;
-          };
-          reportAiMeta(data.ai);
+    try {
+      if (isDefaultCareCustomPhraseText(cleaned)) {
+        const clinicBoundText = getDefaultCarePhraseForClinicLocale(clinicLang.clinicLocale);
+        const userDisplayText = getDefaultCarePhraseForClinicLocale(userLocale);
+        await sendPatientTurn(
+          clinicBoundText,
+          clinicBoundText === userDisplayText ? undefined : userDisplayText,
+          'quick_phrase',
+        );
+        return;
+      }
+
+      const needsTranslation =
+        !isSameClinicAndUserLanguage &&
+        !(clinicLang.clinicLocale === 'ja-JP' && hasJapaneseCharacters(cleaned));
+
+      if (needsTranslation) {
+        setIsPolishing(true);
+        try {
+          const res = await fetch('/api/sandbox-reception', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              action: 'polish',
+              text: cleaned,
+              userLanguage,
+              userLocale,
+              clinicLocale: clinicLang.clinicLocale,
+              isOverseasClinic: clinicLang.isOverseas,
+            }),
+          });
+          if (res.ok) {
+            const data = (await res.json()) as {
+              japaneseMedicalText: string;
+              englishText: string;
+              ai?: AiMeta;
+            };
+            reportAiMeta(data.ai);
+            setIsPolishing(false);
+            const clinicBoundText = clinicLang.isOverseas
+              ? data.englishText || cleaned
+              : data.japaneseMedicalText || cleaned;
+            await sendPatientTurn(clinicBoundText, cleaned, 'quick_phrase');
+            return;
+          }
+        } catch {
+          // fallback below
+        } finally {
           setIsPolishing(false);
-          await sendPatientTurn(data.japaneseMedicalText, data.englishText || cleaned, 'quick_phrase');
-          return;
         }
-      } catch {
-        // fallback below
-      } finally {
-        setIsPolishing(false);
+      }
+
+      await sendPatientTurn(cleaned, undefined, 'quick_phrase');
+    } finally {
+      if (isMountedRef.current) {
+        setIsSubmittingTurn(false);
       }
     }
-
-    await sendPatientTurn(cleaned, isEn ? cleaned : undefined, 'quick_phrase');
   };
 
   /** 下部自由入力欄：[✨ AI整形 / AI Polish]（入力欄のテキストを丁寧な医療表現へ書き換え、編集可能にする） */
   const handleRequestPolish = async () => {
     const raw = inputText.trim();
     if (!raw || isPolishing || isBotThinking || isDialing) return;
+    const mySeq = ++polishRequestSeqRef.current;
     setIsPolishing(true);
     setErrorMessage(null);
     try {
       const { polishedText, aiSource } = await requestDraftPolish({
         text: raw,
-        field: 'intent',
+        field: 'chat_reply',
         userLanguage,
         userLocale,
       });
+      if (mySeq !== polishRequestSeqRef.current || !isMountedRef.current) {
+        return;
+      }
       reportAiMeta(
         aiSource === 'gemini'
           ? { source: 'gemini', model: 'gemini-2.5-flash' }
@@ -813,63 +1379,99 @@ export function SandboxCallView({
         setInputText(polishedText);
       }
     } finally {
-      setIsPolishing(false);
+      if (mySeq === polishRequestSeqRef.current) {
+        setIsPolishing(false);
+      }
     }
   };
 
-  /** 下部自由入力欄：[📤 送信 / Send]（英語入力時は日本語受付表現へ変換して読み上げ送信する） */
+  /** 下部自由入力欄：[📤 送信 / Send]（入力欄の文字列そのものを尊重して送信する） */
   const handleSendTypedInput = async () => {
-    const raw = inputText.trim();
-    if (!raw || isPolishing || isBotThinking || isDialing) return;
+    const exactRaw = inputText.trim();
+    if (!exactRaw || isPolishing || isBotThinking || isDialing || isSubmittingTurn) return;
+    polishRequestSeqRef.current += 1;
+    unlockCareAudio();
+    setIsSubmittingTurn(true);
     setErrorMessage(null);
+    setInputText('');
+    inputRef.current?.blur();
+    resetViewportScroll();
 
-    if (isEn && !hasJapaneseCharacters(raw)) {
-      setIsPolishing(true);
-      try {
-        const res = await fetch('/api/sandbox-reception', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            action: 'polish',
-            text: raw,
-            userLanguage,
-            userLocale,
-          }),
-        });
-        if (res.ok) {
-          const data = (await res.json()) as {
-            japaneseMedicalText: string;
-            englishText: string;
-            ai?: AiMeta;
-          };
-          reportAiMeta(data.ai);
+    try {
+      const needsTranslation =
+        !isSameClinicAndUserLanguage &&
+        !(clinicLang.clinicLocale === 'ja-JP' && hasJapaneseCharacters(exactRaw));
+
+      if (needsTranslation) {
+        setIsPolishing(true);
+        try {
+          const res = await fetch('/api/sandbox-reception', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              action: 'polish',
+              text: exactRaw,
+              userLanguage,
+              userLocale,
+              clinicLocale: clinicLang.clinicLocale,
+              isOverseasClinic: clinicLang.isOverseas,
+            }),
+          });
+          if (res.ok) {
+            const data = (await res.json()) as {
+              japaneseMedicalText: string;
+              englishText: string;
+              ai?: AiMeta;
+            };
+            reportAiMeta(data.ai);
+            setIsPolishing(false);
+            const clinicBoundText = clinicLang.isOverseas
+              ? data.englishText || exactRaw
+              : data.japaneseMedicalText || exactRaw;
+            await sendPatientTurn(clinicBoundText, exactRaw, 'typed');
+            return;
+          }
+        } catch {
+          // fallback below
+        } finally {
           setIsPolishing(false);
-          await sendPatientTurn(
-            data.japaneseMedicalText,
-            data.englishText || raw,
-            'typed',
-          );
-          return;
         }
-      } catch {
-        // fallback below
-      } finally {
-        setIsPolishing(false);
+        await sendPatientTurn(exactRaw, exactRaw, 'typed');
+        return;
       }
-      await sendPatientTurn(raw, raw, 'typed');
-      return;
-    }
 
-    await sendPatientTurn(raw, undefined, 'typed');
+      await sendPatientTurn(exactRaw, undefined, 'typed');
+    } finally {
+      if (isMountedRef.current) {
+        setIsSubmittingTurn(false);
+      }
+    }
+  };
+
+  const handleFreeInputChange = (nextVal: string) => {
+    polishRequestSeqRef.current += 1;
+    setInputText(nextVal);
+  };
+
+  const handleClearFreeInput = () => {
+    triggerHaptic('tap');
+    polishRequestSeqRef.current += 1;
+    setInputText('');
+    inputRef.current?.focus();
   };
 
   const persistReservation = (resolved: AppointmentResult) => {
+    const reservationId = createReservationId();
+    lastSavedReservationIdRef.current = reservationId;
     const persisted = saveReservationRecord({
-      id: createReservationId(),
+      id: reservationId,
       createdAt: new Date().toISOString(),
-      clinicName: activeClinic.name,
-      clinicNameEn: activeClinic.nameEn,
-      address: activeClinic.address || resolved.appointment.address,
+      clinicName: clinicLang.isOverseas ? effectiveClinicName : effectiveClinicNameJa,
+      clinicNameEn: effectiveClinicName,
+      address: clinicLang.isOverseas
+        ? effectiveClinicAddress || resolved.appointment.address
+        : effectiveClinicAddressJa,
+      addressEn: effectiveClinicAddress || resolved.appointment.address,
       phone: activeClinic.phone,
       originLocation: originLocation?.trim() || undefined,
       date: resolved.appointment.date,
@@ -880,47 +1482,26 @@ export function SandboxCallView({
       turns,
       userLanguage,
       userLocale,
+      clinicLocale: clinicLang.clinicLocale,
+      isOverseasClinic: clinicLang.isOverseas,
     });
     setSavedReservationLocally(persisted);
   };
 
   const handleFinishCall = async () => {
     triggerHaptic('step');
-    speechSessionRef.current?.abort();
-    setIsVoiceRecording(false);
+    turnGenRef.current += 1;
+    stopDialingRingtone();
+    stopTypingStream(true);
+    voiceInput.abort();
     stopCareSpeech();
-    setCompletedPage(1);
-    setShowStep4Reminder(false);
+    setIsSubmittingTurn(false);
+    setIsSpeaking(false);
+    setTurnPhase('idle');
 
-    if (twilioSessionId) {
-      try {
-        await fetch('/api/twilio/call', {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            action: 'complete',
-            sessionId: twilioSessionId,
-          }),
-        });
-      } catch {
-        // Ignore session close network failure
-      }
-      setTwilioSessionId(null);
-    }
-
-    const wizardCopyLocal = getWizardUiCopy(userLocale);
-    const isLocalizedSandbox =
-      Boolean(activeClinic.isSandbox) && userLocale !== 'ja-JP' && userLocale !== 'en-US';
-    const resolvedClinicName = isLocalizedSandbox
-      ? wizardCopyLocal.sandboxName
-      : isEn && activeClinic.nameEn
-        ? activeClinic.nameEn
-        : activeClinic.name;
-    const resolvedClinicAddress = isLocalizedSandbox
-      ? wizardCopyLocal.sandboxAddress
-      : isEn && activeClinic.addressEn
-        ? activeClinic.addressEn
-        : activeClinic.address;
+    const resolvedClinicName = effectiveClinicName;
+    const resolvedClinicAddress = effectiveClinicAddress;
+    const resolvedDept = departmentLabel?.trim() || activeClinic.departments[0] || '';
 
     setPhase('summarizing');
     let finalSummary: AppointmentResult;
@@ -931,48 +1512,64 @@ export function SandboxCallView({
         body: JSON.stringify({
           action: 'summary',
           intent,
+          departmentLabel: resolvedDept,
+          clinicName: resolvedClinicName,
+          clinicAddress: resolvedClinicAddress,
+          clinicLocale: clinicLang.clinicLocale,
+          isOverseasClinic: clinicLang.isOverseas,
           history: turns,
           userLocale,
         }),
       });
       if (!res.ok) throw new Error('summary_failed');
       const summary = (await res.json()) as AppointmentResult;
+      const localizedTitle = buildLocalizedAppointmentTitle({
+        rawTitle: summary.appointment.title,
+        clinicName: resolvedClinicName,
+        departmentLabel: resolvedDept,
+        intent,
+        locale: userLocale,
+      });
+      const localizedAddress = normalizeRomanizedAddressMacrons(
+        resolvedClinicAddress || summary.appointment.address,
+      );
       finalSummary = {
         ...summary,
         appointment: {
           ...summary.appointment,
+          title: localizedTitle,
           location: resolvedClinicName,
-          address: resolvedClinicAddress || summary.appointment.address,
+          address: localizedAddress,
         },
       };
     } catch {
-      const fallbackTitleByLocale: Record<string, string> = {
-        'ja-JP': `初診予約（${resolvedClinicName}）`,
-        'en-US': `First Visit (${resolvedClinicName})`,
-        'cmn-Hans-CN': `初诊预约（${resolvedClinicName}）`,
-        'yue-Hant-HK': `初診預約（${resolvedClinicName}）`,
-        'ko-KR': `초진 예약 (${resolvedClinicName})`,
-        'fr-FR': `Premier rendez-vous (${resolvedClinicName})`,
-      };
-      const fallbackDetailsByLocale: Record<string, string> = {
-        'ja-JP': '持ち物：マイナンバーカードまたは健康保険資格確認書、お薬手帳',
-        'en-US': 'Items to bring: Health insurance card / ID, current medication list',
-        'cmn-Hans-CN': '携带物品：在留卡／护照／健康保险证、常用药记录（お薬手帳）',
-        'yue-Hant-HK': '請帶備：護照／在留卡／健康保險證、常用藥物紀錄（お薬手帳）',
-        'ko-KR': '지참물: 건강보험증 또는 신분증(여권 · 재류카드), 복용약 수첩(お薬手帳)',
-        'fr-FR': 'À apporter : Carte d’assurance maladie ou pièce d’identité, liste des médicaments',
+      const fallbackTitle = buildLocalizedAppointmentTitle({
+        rawTitle: undefined,
+        clinicName: resolvedClinicName,
+        departmentLabel: resolvedDept,
+        intent,
+        locale: userLocale,
+      });
+      const itemsPrefixByLocale: Record<string, string> = {
+        'ja-JP': '持ち物：',
+        'en-US': 'Items to bring: ',
+        'cmn-Hans-CN': '携带物品：',
+        'yue-Hant-HK': '帶齊物品：',
+        'ko-KR': '준비물: ',
+        'fr-FR': 'À apporter : ',
       };
       finalSummary = {
         appointment: {
-          title: fallbackTitleByLocale[userLocale] ?? `First Visit (${resolvedClinicName})`,
+          title: fallbackTitle,
           date: null,
           startTime: '10:30',
           endTime: '11:00',
           location: resolvedClinicName,
           address: resolvedClinicAddress,
-          details:
-            fallbackDetailsByLocale[userLocale] ??
-            'Items to bring: Health insurance card / ID, current medication list',
+          details: `${itemsPrefixByLocale[userLocale] ?? 'Items to bring: '}${getItemsToBringSummary(
+            userLocale,
+            clinicLang.isOverseas,
+          )}`,
           aiFields: ['title', 'startTime', 'location', 'address', 'details'],
         },
         ai: { source: 'fallback', reason: 'not_configured' },
@@ -997,19 +1594,8 @@ export function SandboxCallView({
   }
 
   if (phase === 'completed' && appointmentResult) {
-    const wizardCopyLocal = getWizardUiCopy(userLocale);
-    const isLocalizedSandbox =
-      Boolean(activeClinic.isSandbox) && userLocale !== 'ja-JP' && userLocale !== 'en-US';
-    const displayClinicName = isLocalizedSandbox
-      ? wizardCopyLocal.sandboxName
-      : isEn && activeClinic.nameEn
-        ? activeClinic.nameEn
-        : activeClinic.name;
-    const displayAddress = isLocalizedSandbox
-      ? wizardCopyLocal.sandboxAddress
-      : isEn && activeClinic.addressEn
-        ? activeClinic.addressEn
-        : activeClinic.address;
+    const displayClinicName = effectiveClinicName;
+    const displayAddress = effectiveClinicAddress;
     // 架空の模擬クリニック名・ビル名・階数を除去した同一の実在住所・駅ランドマークを両リンクに共通指定
     const mapQuery = resolveClinicMapQuery(
       activeClinic,
@@ -1023,66 +1609,30 @@ export function SandboxCallView({
     const searchUrl = buildMapsSearchUrl(mapQuery);
 
     return (
-      <div className="h-full overflow-y-auto" data-testid="sandbox-call-completed">
-        <div className="mx-auto w-full max-w-md space-y-4 px-4 py-5">
-          {/* 完了画面2ステップインジケーター */}
-          <div className="space-y-2 rounded-xl border border-line bg-surface px-3.5 py-2.5">
-            <div className="flex items-center justify-between gap-2">
-              {completedPage === 2 ? (
-                <button
-                  type="button"
-                  data-testid="sandbox-completed-back-button"
-                  onClick={() => {
-                    triggerHaptic('tap');
-                    if (showStep4Reminder) {
-                      setShowStep4Reminder(false);
-                    } else {
-                      setCompletedPage(1);
-                    }
-                  }}
-                  className="inline-flex min-h-8 items-center gap-1 rounded-lg border border-line-strong bg-canvas px-2.5 py-1 text-[12px] font-bold text-ink hover:border-voice"
-                >
-                  <ArrowLeft className="size-3.5 shrink-0" aria-hidden />
-                  <span>
-                    {showStep4Reminder ? uiCopy.backToCalendarBtn : uiCopy.backToDirectionsBtn}
-                  </span>
-                </button>
-              ) : (
-                <span className="inline-flex items-center gap-1 rounded-full bg-voice-soft px-2.5 py-0.5 text-[11px] font-bold text-voice-strong">
-                  <Bot className="size-3.5" aria-hidden />
-                  {uiCopy.completedBadge}
-                </span>
-              )}
-              <div className="flex items-center gap-1.5">
-                <span
-                  data-testid="sandbox-completed-page-indicator"
-                  className="rounded-full bg-voice-soft px-2.5 py-0.5 text-[11px] font-bold text-voice-strong"
-                >
-                  {uiCopy.pageIndicator(completedPage)}
-                </span>
-                <CareAiModeBadge ai={latestAi ?? appointmentResult.ai} compact />
-              </div>
+      <div
+        className="flex min-h-0 flex-1 flex-col bg-canvas"
+        data-testid="sandbox-call-completed"
+      >
+        <div className="flex-1">
+          <div className="mx-auto w-full max-w-md space-y-4 px-4 py-5 pb-6">
+            {/* ヘッダーバッジ */}
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-surface px-3.5 py-2.5">
+              <span className="inline-flex items-center gap-1 rounded-full bg-voice-soft px-2.5 py-0.5 text-[11px] font-bold text-voice-strong">
+                <Bot className="size-3.5" aria-hidden />
+                {uiCopy.completedBadge}
+              </span>
+              <CareAiModeBadge ai={latestAi ?? appointmentResult.ai} compact />
             </div>
-            <div className="grid grid-cols-2 gap-1.5" aria-hidden>
-              {[1, 2].map((stepNum) => (
-                <span
-                  key={stepNum}
-                  className={cx(
-                    'h-1.5 rounded-full transition-colors',
-                    stepNum <= completedPage ? 'bg-voice' : 'bg-line-strong/50',
-                  )}
-                />
-              ))}
-            </div>
-          </div>
 
-          {completedPage === 1 ? (
-            <div className="space-y-4" data-testid="sandbox-completed-page-1">
+            {/* ① 予約確定サマリー（Google Maps 経路案内・持ち物リスト・Google Calendar 登録） */}
+            <div className="space-y-4" data-testid="sandbox-completed-summary">
               <div className="space-y-1">
                 <h1 className="text-[21px] font-bold leading-snug text-ink">
-                  {uiCopy.page1Title}
+                  {uiCopy.completedSummaryTitle}
                 </h1>
-                <p className="text-[13px] leading-relaxed text-ink-2">{uiCopy.page1Desc}</p>
+                <p className="text-[13px] leading-relaxed text-ink-2">
+                  {uiCopy.completedSummaryDesc}
+                </p>
               </div>
 
               <LocalStorageBadge />
@@ -1097,7 +1647,21 @@ export function SandboxCallView({
                 </div>
               )}
 
-              {/* Google Maps 経路案内リンク（Directions URL + 任意出発地反映） */}
+              {/* 持ち物リスト（健康保険証（または資格確認書） または パスポート・海外旅行保険証） */}
+              <section
+                data-testid="completed-items-to-bring"
+                className="space-y-1.5 rounded-xl border border-line bg-surface p-3.5"
+              >
+                <p className="flex items-center gap-1.5 text-[13px] font-bold text-ink">
+                  <ClipboardList className="size-4 shrink-0 text-voice-strong" aria-hidden />
+                  <span>{uiCopy.itemsToBringHeading}</span>
+                </p>
+                <p className="text-[13px] leading-relaxed text-ink-2 select-text">
+                  {getItemsToBringSummary(userLocale, clinicLang.isOverseas)}
+                </p>
+              </section>
+
+              {/* Google Maps 経路案内リンク */}
               <section
                 aria-labelledby="sandbox-directions-heading"
                 className="space-y-3 rounded-xl border border-voice/40 bg-voice-soft p-4"
@@ -1106,8 +1670,8 @@ export function SandboxCallView({
                   {uiCopy.directionsHeading}
                 </SectionHeading>
                 <div className="space-y-1">
-                  <p className="text-[14px] font-bold text-ink">{displayClinicName}</p>
-                  <p className="text-[13px] text-ink-2">{displayAddress}</p>
+                  <p className="text-[14px] font-bold text-ink select-text">{displayClinicName}</p>
+                  <p className="text-[13px] text-ink-2 select-text">{displayAddress}</p>
                   <p
                     className="text-[12px] font-bold text-voice-strong"
                     data-testid="directions-origin-label"
@@ -1143,330 +1707,227 @@ export function SandboxCallView({
                 </div>
               </section>
 
-              <button
-                type="button"
-                data-testid="sandbox-completed-next-button"
-                onClick={() => {
-                  triggerHaptic('step');
-                  setCompletedPage(2);
-                }}
-                className={buttonClass(
-                  'primary',
-                  'lg',
-                  cx('w-full ring-4 ring-teal-300/60', actionCueClass(true)),
-                )}
+              {/* Google Calendar 予約登録プレビュー（デフォルト展開アコーディオン・モバイル縦積み重なり防止） */}
+              <section
+                aria-labelledby="sandbox-calendar-heading"
+                data-testid="sandbox-calendar-accordion"
+                className="overflow-hidden rounded-xl border border-line bg-surface"
               >
-                <span>{uiCopy.nextToCalendarBtn}</span>
-                <ArrowRight className="size-5 shrink-0" aria-hidden />
-              </button>
-            </div>
-          ) : showStep4Reminder ? (
-            <Step4ReminderView
-              clinicName={activeClinic.name}
-              clinicNameEn={activeClinic.nameEn}
-              clinicAddress={appointmentResult.appointment.address || activeClinic.address}
-              clinicPhone={activeClinic.phone}
-              appointmentDate={appointmentResult.appointment.date}
-              appointmentTime={appointmentResult.appointment.startTime}
-              departmentLabel={departmentLabel?.trim() || activeClinic.departments[0] || ''}
-              symptomsSummary={symptomsMemo?.trim() || intent.trim()}
-              originLocation={trimmedOrigin || undefined}
-              turns={turns}
-              onBackToStep3={() => setShowStep4Reminder(false)}
-              onOpenStep5Simulation={() => {
-                triggerHaptic('step');
-                if (onOpenStep5Simulation) {
-                  onOpenStep5Simulation();
-                } else {
-                  setShowStep4Reminder(false);
-                  setExpandCompletedStep5(true);
-                }
-              }}
-            />
-          ) : (
-            <div className="space-y-5" data-testid="sandbox-completed-page-2">
-              <div className="space-y-1">
-                <h1 className="text-[21px] font-bold leading-snug text-ink">
-                  {uiCopy.page2Title}
-                </h1>
-                <p className="text-[13px] leading-relaxed text-ink-2">{uiCopy.page2Desc}</p>
-              </div>
-
-              {/* Google Calendar 予約登録プレビュー（Step 3） */}
-              <section aria-labelledby="sandbox-calendar-heading" className="space-y-3">
-                <SectionHeading id="sandbox-calendar-heading">
-                  {uiCopy.calendarHeading}
-                </SectionHeading>
-                <AppointmentReviewCard
-                  appointment={appointmentResult.appointment}
-                  source={{
-                    kind: 'ai',
-                    model:
-                      appointmentResult.ai.source === 'gemini'
-                        ? appointmentResult.ai.model
-                        : 'sandbox-fallback',
-                  }}
-                />
-              </section>
-
-              {/* Step 4 への直線導線：前日リマインド（Gmail × Cloud Tasks）・家族CC共有 */}
-              <section className="space-y-2.5 rounded-2xl border-2 border-voice/70 bg-surface p-4 shadow-xs">
-                <div className="space-y-0.5">
-                  <p className="text-[12px] font-bold text-voice-strong">
-                    {uiCopy.step4BoxBadge}
-                  </p>
-                  <p className="text-[12px] text-ink-2">{uiCopy.step4BoxDesc}</p>
+                <div
+                  data-testid="sandbox-calendar-header"
+                  className="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
+                >
+                  <div className="flex min-w-0 items-center gap-2">
+                    <CalendarCheck className="size-4 shrink-0 text-voice-strong" aria-hidden />
+                    <span
+                      id="sandbox-calendar-heading"
+                      className="min-w-0 break-words text-[14px] font-bold leading-snug text-ink"
+                    >
+                      {uiCopy.calendarDraftTitle}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="sandbox-calendar-toggle-button"
+                    aria-expanded={isCalendarPreviewOpen}
+                    aria-controls="sandbox-calendar-accordion-panel"
+                    onClick={() => setIsCalendarPreviewOpen((prev) => !prev)}
+                    className={buttonClass(
+                      isCalendarPreviewOpen ? 'secondary' : 'accent',
+                      'md',
+                      'min-h-9 w-full justify-center px-3 text-[12px] whitespace-nowrap sm:w-auto sm:shrink-0',
+                    )}
+                  >
+                    <span>
+                      {isCalendarPreviewOpen
+                        ? uiCopy.calendarCollapseBtn
+                        : uiCopy.calendarExpandBtn}
+                    </span>
+                    {isCalendarPreviewOpen ? (
+                      <ChevronUp className="size-4 shrink-0" aria-hidden />
+                    ) : (
+                      <ChevronDown className="size-4 shrink-0" aria-hidden />
+                    )}
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  data-testid="open-step4-reminder-button"
-                  onClick={() => {
-                    triggerHaptic('step');
-                    setShowStep4Reminder(true);
-                  }}
-                  className={buttonClass(
-                    'primary',
-                    'lg',
-                    cx('w-full text-[14px]', actionCueClass(true)),
-                  )}
-                >
-                  <Mail className="size-4 shrink-0" aria-hidden />
-                  <span>{uiCopy.openStep4Btn}</span>
-                </button>
+
+                {isCalendarPreviewOpen && (
+                  <div
+                    id="sandbox-calendar-accordion-panel"
+                    data-testid="sandbox-calendar-panel"
+                    className="border-t border-line p-3"
+                  >
+                    <AppointmentReviewCard
+                      appointment={appointmentResult.appointment}
+                      departmentLabel={departmentLabel?.trim() || activeClinic.departments[0] || ''}
+                      source={{
+                        kind: 'ai',
+                        model:
+                          appointmentResult.ai.source === 'gemini'
+                            ? appointmentResult.ai.model
+                            : 'sandbox-fallback',
+                      }}
+                    />
+                  </div>
+                )}
               </section>
-
-              {/* 予約通話の対話ログを見る（端末ローカル保存）折りたたみアコーディオン */}
-              <details
-                data-testid="sandbox-call-transcript-details"
-                className="rounded-xl border border-line bg-surface"
-              >
-                <summary className="flex min-h-11 cursor-pointer items-center justify-between px-4 py-3 text-[14px] font-bold text-ink">
-                  <span>{uiCopy.transcriptAccordionTitle}</span>
-                  <span className="shrink-0 font-normal text-ink-2">
-                    {uiCopy.transcriptCountLabel(turns.length)}
-                  </span>
-                </summary>
-                <ol className="space-y-2.5 border-t border-line px-4 py-3 text-[14px]">
-                  {turns.map((turn) => {
-                    const isReceptionist = turn.sender === 'receptionist';
-                    return (
-                      <li key={turn.id} className="space-y-0.5">
-                        <p className="text-[12px] font-bold text-ink-2">
-                          {isReceptionist ? uiCopy.speakerReceptionist : uiCopy.speakerPatient}
-                        </p>
-                        <p className="text-ink">{turn.textJa}</p>
-                        {turn.textEn && (
-                          <p className="text-[12px] text-ink-2">
-                            {localePreset.flag} {turn.textEn}
-                          </p>
-                        )}
-                      </li>
-                    );
-                  })}
-                </ol>
-              </details>
-
-              {/* 最下部：病院到着後の「対面診察モード」シームレス引き継ぎボタン */}
-              <section className="space-y-3 rounded-2xl border-2 border-voice bg-voice-soft p-4 shadow-sm">
-                <p className="text-[13px] font-bold text-voice-strong">
-                  {uiCopy.handoffSectionLabel}
-                </p>
-                <Link
-                  href={CONSULT_PATH}
-                  onClick={() => {
-                    triggerHaptic('step');
-                    requestConsultReset();
-                    requestHomeHubReset();
-                  }}
-                  data-testid="handoff-to-consult-link"
-                  className={buttonClass(
-                    'primary',
-                    'lg',
-                    cx(
-                      'w-full py-3.5 text-center leading-snug ring-4 ring-teal-300/60',
-                      actionCueClass(true),
-                    ),
-                  )}
-                >
-                  <span>{uiCopy.handoffConsultLinkLabel}</span>
-                </Link>
-              </section>
-
-              <button
-                type="button"
-                onClick={() => {
-                  requestHomeHubReset();
-                  onExit();
-                }}
-                className={buttonClass('secondary', 'md', 'w-full')}
-              >
-                {uiCopy.backToHubBtn}
-              </button>
             </div>
-          )}
 
-          {/* Step 5：予約完了後すぐに使える「当日受診モード（受付提示カード・持ち物・筆談・埋め込みマップ）」 */}
-          <SameDayVisitPanel
-            clinic={activeClinic}
-            symptomsMemo={symptomsMemo?.trim() || intent.trim()}
-            departmentLabel={departmentLabel?.trim() || activeClinic.departments[0] || ''}
-            appointmentDateTimeLabel={
-              [appointmentResult.appointment.date, appointmentResult.appointment.startTime]
-                .filter(Boolean)
-                .join(' ') || undefined
-            }
-            defaultExpanded={expandCompletedStep5}
-            testId="completed-step5-panel"
-          />
+            {/* ② 予約通話の対話ログ確認（端末ローカル保存） */}
+            <details
+              data-testid="sandbox-call-transcript-details"
+              className="rounded-xl border border-line bg-surface"
+            >
+              <summary className="flex min-h-11 cursor-pointer items-center justify-between px-4 py-3 text-[14px] font-bold text-ink">
+                <span>{uiCopy.transcriptAccordionTitle}</span>
+                <span className="shrink-0 font-normal text-ink-2">
+                  {uiCopy.transcriptCountLabel(turns.length)}
+                </span>
+              </summary>
+              <ol className="space-y-2.5 border-t border-line px-4 py-3 text-[14px]">
+                {turns.map((turn) => {
+                  const isReceptionist = turn.sender === 'receptionist';
+                  return (
+                    <li key={turn.id} className="space-y-0.5">
+                      <p className="text-[12px] font-bold text-ink-2">
+                        {isReceptionist ? uiCopy.speakerReceptionist : uiCopy.speakerPatient}
+                      </p>
+                      <p className="text-ink select-text">{turn.textJa}</p>
+                      {!isSameClinicAndUserLanguage &&
+                        turn.textEn &&
+                        turn.textEn.trim() !== turn.textJa.trim() && (
+                        <p className="text-[12px] text-ink-2 select-text">
+                          {localePreset.flag} {turn.textEn}
+                        </p>
+                      )}
+                    </li>
+                  );
+                })}
+              </ol>
+            </details>
+          </div>
+        </div>
+
+        {/* 当日受診モード（窓口提示カード・持ち物チェック・ミニ地図・診察室への単一遷移ボタン：最下部固定ドック） */}
+        <div
+          data-testid="completed-step5-sticky-dock"
+          className="sticky bottom-0 z-20 flex max-h-[min(75svh,calc(100%-0.5rem))] shrink-0 flex-col border-t-2 border-voice/40 bg-surface/95 px-3 pt-2.5 pb-[max(1.5rem,calc(env(safe-area-inset-bottom)+0.75rem))] shadow-[0_-6px_20px_rgba(0,0,0,0.08)] backdrop-blur-xs"
+        >
+          <div className="mx-auto flex min-h-0 w-full max-w-md flex-1 flex-col">
+            <SameDayVisitPanel
+              defaultExpanded={false}
+              stickyDock
+              reservationId={lastSavedReservationIdRef.current ?? undefined}
+              onOpenConsult={() => requestHomeHubReset()}
+              clinic={{
+                ...activeClinic,
+                name: clinicLang.isOverseas ? displayClinicName : effectiveClinicNameJa,
+                nameEn: displayClinicName,
+                address: clinicLang.isOverseas ? displayAddress : effectiveClinicAddressJa,
+                addressEn: displayAddress,
+              }}
+              symptomsMemo={symptomsMemo?.trim() || intent.trim()}
+              departmentLabel={departmentLabel?.trim() || activeClinic.departments[0] || ''}
+              appointmentDateTimeLabel={
+                [appointmentResult.appointment.date, appointmentResult.appointment.startTime]
+                  .filter(Boolean)
+                  .join(' ') || undefined
+              }
+              testId="completed-step5-panel"
+            />
+          </div>
         </div>
       </div>
     );
   }
 
-  const activeModeLabels =
-    TWILIO_MODE_LABELS[callMode][userLocale] ??
-    TWILIO_MODE_LABELS[callMode]['ja-JP'];
-
   const showSuggestionsGuide =
     !isReservationConfirmed &&
+    !hasInteractedWithSuggestions &&
     suggestions.length > 0 &&
     !isSuggestionsOpen &&
     !isBotThinking &&
-    !isDialing;
+    !isDialing &&
+    !isProviderSpeakingOrStreaming;
 
   return (
-    <div className="flex h-full flex-col bg-canvas" data-testid="sandbox-call-view">
-      {/* スリム化した通話ステータス帯（重複バッジ・長文説明を排除し、会話タイムライン縦幅を広く確保） */}
-      <div className="shrink-0 space-y-1 border-b border-line bg-surface px-3 py-1.5">
-        <div className="flex items-center justify-between gap-1.5">
+    <div
+      className="flex min-h-0 flex-1 flex-col overflow-hidden bg-canvas"
+      data-testid="sandbox-call-view"
+    >
+      {/* 1行〜2行で重ならず収まるコンパクト操作バー（強調AI模擬通話バッジ＋クリニック名＋TTS音声ON/OFF＋通話終了） */}
+      <div
+        data-testid="sandbox-top-control-bar"
+        className="flex shrink-0 flex-col gap-1.5 border-b border-line bg-surface px-3 py-1.5 sm:flex-row sm:items-center sm:justify-between sm:gap-2"
+      >
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
           <p
             data-testid="twilio-call-mode-badge"
-            className="flex min-w-0 items-center gap-1 text-[11px] font-medium text-ink-2"
+            className="inline-flex max-w-full items-center gap-1.5 rounded-full border-2 border-amber-500 bg-amber-100 px-2.5 py-0.5 text-[11px] font-extrabold tracking-tight text-amber-950 shadow-2xs"
           >
-            <span aria-hidden className="eb-live-dot size-2 shrink-0 rounded-full bg-voice" />
-            <span className="truncate">{activeModeLabels.badgeLabel}</span>
+            <span aria-hidden className="eb-live-dot size-2 shrink-0 rounded-full bg-amber-600" />
+            <ShieldCheck className="size-3.5 shrink-0 text-amber-800" aria-hidden />
+            <span className="truncate">{uiCopy.simulatedCallBadge}</span>
           </p>
-          <div className="flex shrink-0 items-center gap-1">
-            <button
-              type="button"
-              onClick={() => {
-                if (ttsEnabled) stopCareSpeech();
-                setTtsEnabled((prev) => !prev);
-              }}
-              aria-pressed={ttsEnabled}
-              className={buttonClass(
-                'secondary',
-                'md',
-                'min-h-8 px-2 py-0.5 text-[11px] whitespace-nowrap',
-              )}
-            >
-              {ttsEnabled ? (
-                <Volume2 className="size-3.5 shrink-0" aria-hidden />
-              ) : (
-                <VolumeX className="size-3.5 shrink-0" aria-hidden />
-              )}
-              <span>{ttsEnabled ? uiCopy.ttsOn : uiCopy.ttsOff}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => void handleFinishCall()}
-              className={buttonClass(
-                'danger',
-                'md',
-                'min-h-8 px-2.5 py-0.5 text-[11px] whitespace-nowrap',
-              )}
-            >
-              <PhoneOff className="size-3.5 shrink-0" aria-hidden />
-              <span>{uiCopy.endCallBtn}</span>
-            </button>
-          </div>
+          <span
+            data-testid="sandbox-clinic-name-badge"
+            title={effectiveClinicName}
+            className="min-w-0 max-w-full truncate rounded-full border border-voice/30 bg-voice-soft px-2.5 py-0.5 text-[11px] font-bold text-voice-strong sm:max-w-[260px]"
+          >
+            {effectiveClinicName}
+          </span>
         </div>
-
-        {/* コンパクト1行セグメントタブ（AI模擬PSTN / 許可番号PSTN / ローカル模擬） */}
-        <div
-          data-testid="twilio-mode-selector"
-          role="group"
-          aria-label="Call Connection Mode"
-          className="grid grid-cols-3 gap-0.5 rounded-lg border border-line bg-subtle p-0.5"
-        >
-          {TWILIO_CALL_MODES.map((modeOption) => {
-            const optionLabel =
-              TWILIO_MODE_LABELS[modeOption][userLocale]?.shortOptionLabel ??
-              TWILIO_MODE_LABELS[modeOption]['ja-JP'].shortOptionLabel;
-            const selected = callMode === modeOption;
-            return (
-              <button
-                key={modeOption}
-                type="button"
-                data-testid={`twilio-mode-option-${modeOption}`}
-                aria-pressed={selected}
-                onClick={() => {
-                  triggerHaptic('tap');
-                  handleSelectCallMode(modeOption);
-                }}
-                className={cx(
-                  'min-h-7 rounded-md px-1.5 py-0.5 text-[11px] font-bold transition-colors',
-                  selected
-                    ? 'bg-voice text-on-voice shadow-2xs'
-                    : 'text-ink-2 hover:bg-surface hover:text-ink',
-                )}
-              >
-                {optionLabel}
-              </button>
-            );
-          })}
+        <div className="flex shrink-0 items-center justify-end gap-1.5">
+          <button
+            type="button"
+            data-testid="sandbox-tts-toggle-button"
+            onClick={() => {
+              const next = !ttsEnabled;
+              setCareTtsMuted(!next);
+              ttsEnabledRef.current = next;
+              setTtsEnabled(next);
+              if (next) {
+                unlockCareAudio();
+              } else {
+                stopDialingRingtone();
+                stopTypingStream(true);
+                stopCareSpeech();
+                setIsSpeaking(false);
+              }
+            }}
+            aria-pressed={ttsEnabled}
+            className={buttonClass(
+              'secondary',
+              'md',
+              'min-h-8 px-2.5 py-0.5 text-[11px] whitespace-nowrap',
+            )}
+          >
+            {ttsEnabled ? (
+              <Volume2 className="size-3.5 shrink-0" aria-hidden />
+            ) : (
+              <VolumeX className="size-3.5 shrink-0" aria-hidden />
+            )}
+            <span>{ttsEnabled ? uiCopy.ttsOn : uiCopy.ttsOff}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleFinishCall()}
+            className={buttonClass(
+              'danger',
+              'md',
+              'min-h-8 px-2.5 py-0.5 text-[11px] whitespace-nowrap',
+            )}
+          >
+            <PhoneOff className="size-3.5 shrink-0" aria-hidden />
+            <span>{uiCopy.endCallBtn}</span>
+          </button>
         </div>
-
-        {/* 許可済み番号（whitelist_pstn）選択時の電話番号入力バー */}
-        {callMode === 'whitelist_pstn' && (
-          <div
-            data-testid="twilio-whitelist-panel"
-            className="flex flex-wrap items-center gap-1.5 rounded-lg border border-line-strong bg-canvas p-1.5"
-          >
-            <input
-              type="tel"
-              data-testid="twilio-whitelist-phone-input"
-              value={whitelistTargetPhone}
-              onChange={(e) => setWhitelistTargetPhone(e.target.value)}
-              placeholder={uiCopy.whitelistPlaceholder}
-              aria-label={uiCopy.whitelistPlaceholder}
-              className="min-h-8 min-w-[170px] flex-1 rounded-md border border-line-strong bg-surface px-2.5 text-[12px] text-ink"
-            />
-            <button
-              type="button"
-              data-testid="twilio-whitelist-dial-button"
-              disabled={!whitelistTargetPhone.trim() || isDialing}
-              onClick={() => void startTwilioCallForMode('whitelist_pstn', whitelistTargetPhone)}
-              className={buttonClass('primary', 'md', 'min-h-8 px-2.5 text-[11px] whitespace-nowrap')}
-            >
-              <PhoneCall className="size-3.5 shrink-0" aria-hidden />
-              <span>{uiCopy.whitelistDialBtn}</span>
-            </button>
-          </div>
-        )}
-
-        {whitelistError && (
-          <div
-            data-testid="twilio-whitelist-error"
-            role="alert"
-            className="rounded-lg border border-danger bg-danger-soft px-2.5 py-1 text-[11px] font-bold text-danger"
-          >
-            {whitelistError}
-          </div>
-        )}
-
-        {twilioFallbackNotice && (
-          <p
-            data-testid="twilio-fallback-notice"
-            className="rounded-md bg-subtle px-2 py-0.5 text-[11px] text-ink-2"
-          >
-            ℹ️ {twilioFallbackNotice}
-          </p>
-        )}
       </div>
 
       {/* 対話タイムライン（吹き出しエリア縦幅を最大限確保） */}
       <div
+        ref={logContainerRef}
+        data-testid="sandbox-timeline-log"
         className="min-h-0 flex-1 space-y-3 overflow-y-auto px-3.5 py-3.5"
         role="log"
         aria-label={uiCopy.transcriptAccordionTitle}
@@ -1474,15 +1935,52 @@ export function SandboxCallView({
         {isDialing && (
           <div
             data-testid="sandbox-dialing-indicator"
-            className="flex items-center gap-2 rounded-xl border border-voice/40 bg-voice-soft px-3.5 py-2.5 text-[13px] font-bold text-voice-strong"
+            className="flex flex-col items-center gap-2.5 rounded-2xl border-2 border-amber-500/80 bg-voice-soft px-4 py-5 text-center shadow-sm"
           >
-            <PhoneCall className="size-4 shrink-0 animate-pulse" aria-hidden />
-            <span>{uiCopy.dialingStatus}</span>
+            <div
+              data-testid="sandbox-dialing-no-real-call-banner"
+              className="inline-flex max-w-full items-center justify-center gap-1.5 rounded-xl border-2 border-amber-500 bg-amber-100 px-3 py-1.5 text-[12px] font-extrabold tracking-tight text-amber-950 shadow-2xs"
+            >
+              <ShieldCheck className="size-4 shrink-0 text-amber-800" aria-hidden />
+              <span>{uiCopy.simulatedCallBadge}</span>
+            </div>
+            <div className="relative flex size-14 items-center justify-center rounded-full bg-voice text-on-voice shadow-md">
+              <span
+                aria-hidden
+                className="absolute inset-0 animate-ping rounded-full bg-voice/35"
+              />
+              <PhoneCall className="relative size-6 animate-pulse" aria-hidden />
+            </div>
+            <p className="text-[15px] font-bold text-voice-strong">{uiCopy.dialingHeading}</p>
+            <p
+              data-testid="sandbox-dialing-clinic-name"
+              className="max-w-full break-words text-[16px] font-bold text-ink select-text"
+            >
+              {effectiveClinicName}
+            </p>
+            <p
+              data-testid="sandbox-dialing-clinic-phone"
+              className="rounded-full border border-voice/30 bg-surface px-3 py-0.5 text-[12px] font-bold text-ink-2 tabular-nums select-text"
+            >
+              📞 {effectiveClinicPhone}
+            </p>
+            <p className="text-[12px] font-bold text-voice-strong">{uiCopy.dialingStatus}</p>
+            <p className="rounded-lg border border-amber-300/90 bg-amber-50 px-3 py-1.5 text-[11px] font-bold text-amber-950">
+              {uiCopy.dialingNoRealCallNote}
+            </p>
           </div>
         )}
 
         {turns.map((turn) => {
           const isReceptionist = turn.sender === 'receptionist';
+          const isStreamingThisTurn = isReceptionist && streamingTurn?.turnId === turn.id;
+          const visibleTextJa = isStreamingThisTurn
+            ? sliceTextByProgress(turn.textJa, streamingTurn.ratio)
+            : turn.textJa;
+          const visibleTextEn =
+            turn.textEn && isStreamingThisTurn
+              ? sliceTextByProgress(turn.textEn, streamingTurn.ratio)
+              : turn.textEn;
           return (
             <div
               key={turn.id}
@@ -1492,18 +1990,9 @@ export function SandboxCallView({
                 <span className="font-bold text-ink">
                   {isReceptionist ? uiCopy.speakerReceptionist : uiCopy.speakerPatient}
                 </span>
-                {isReceptionist && (
-                  <button
-                    type="button"
-                    onClick={() => void speakCareText(turn.textJa, { voice: 'female', lang: 'ja-JP' })}
-                    className="inline-flex items-center gap-1 font-bold text-voice-strong hover:underline"
-                  >
-                    <RotateCcw className="size-3" aria-hidden />
-                    {uiCopy.replayBtn}
-                  </button>
-                )}
               </div>
               <div
+                data-streaming={isStreamingThisTurn ? 'true' : undefined}
                 className={cx(
                   'max-w-[92%] space-y-1.5 rounded-2xl px-3.5 py-2.5 text-[15px] leading-relaxed',
                   isReceptionist
@@ -1511,26 +2000,73 @@ export function SandboxCallView({
                     : 'bg-voice text-on-voice',
                 )}
               >
-                <p className="text-pretty break-words">{turn.textJa}</p>
-                {userLocale !== 'ja-JP' && turn.textEn && (
+                <p className="text-pretty break-words select-text">
+                  {visibleTextJa}
+                  {isStreamingThisTurn &&
+                    !(
+                      !isSameClinicAndUserLanguage &&
+                      turn.textEn &&
+                      turn.textEn.trim() !== turn.textJa.trim()
+                    ) && (
+                    <span
+                      aria-hidden
+                      className="ml-0.5 inline-block h-[1em] w-[2px] align-text-bottom bg-voice animate-pulse"
+                    />
+                  )}
+                </p>
+                {!isSameClinicAndUserLanguage &&
+                  turn.textEn &&
+                  turn.textEn.trim() !== turn.textJa.trim() && (
                   <p
                     className={cx(
-                      'border-t pt-1.5 text-[13px] leading-snug',
+                      'border-t pt-1.5 text-[13px] leading-snug select-text',
                       isReceptionist ? 'border-line text-ink-2' : 'border-white/25 text-white/90',
                     )}
                   >
-                    {localePreset.flag} {turn.textEn}
+                    {localePreset.flag} {visibleTextEn}
+                    {isStreamingThisTurn && (
+                      <span
+                        aria-hidden
+                        className="ml-0.5 inline-block h-[1em] w-[2px] align-text-bottom bg-voice animate-pulse"
+                      />
+                    )}
                   </p>
                 )}
               </div>
+              {!isReceptionist && turn.id === latestPatientTurnId && showPatientSpeechProgress && (
+                <SpeechProgressBar
+                  label={uiCopy.speakingTtsStatus}
+                  progress={
+                    speechProgress.speaking && speechProgress.speaker === 'patient'
+                      ? speechProgress.progress
+                      : 0
+                  }
+                  testId="sandbox-speaking-status"
+                  barTestId="sandbox-speech-progress-bar"
+                  className="w-full max-w-[92%]"
+                />
+              )}
             </div>
           );
         })}
 
-        {isBotThinking && (
-          <p className="flex items-center gap-2 rounded-xl bg-subtle px-3 py-2 text-[12px] text-ink-2">
+        {turnPhase === 'patient_speaking' && (
+          <p
+            data-testid="sandbox-listening-status"
+            className="flex items-center gap-2 rounded-xl bg-subtle px-3 py-2 text-[12px] text-ink-2"
+          >
+            <Volume2 className="size-3.5 shrink-0 text-voice" aria-hidden />
+            <span>{uiCopy.partnerListeningStatus}</span>
+          </p>
+        )}
+
+        {turnPhase === 'clinic_thinking' && (
+          <p
+            data-testid="sandbox-thinking-status"
+            className="flex items-center gap-2 rounded-xl bg-subtle px-3 py-2 text-[12px] text-ink-2"
+          >
             <LoaderCircle className="size-3.5 shrink-0 animate-spin text-voice" aria-hidden />
-            {uiCopy.botThinkingStatus}
+            <span>{uiCopy.botThinkingStatus}</span>
           </p>
         )}
 
@@ -1566,23 +2102,20 @@ export function SandboxCallView({
         <div ref={logEndRef} />
       </div>
 
-      {/* 下部入力エリア：AI 3択候補 ＋ 折り返し即答フレーズ＆登録文トグル ＋ 2段自由入力 */}
-      <div className="shrink-0 space-y-2 border-t border-line bg-surface px-3 pt-2 pb-[max(0.65rem,env(safe-area-inset-bottom))]">
-        {isSpeaking && (
-          <p className="flex items-center gap-1.5 text-[11px] font-bold text-voice-strong">
-            <span aria-hidden className="eb-live-dot size-2 rounded-full bg-voice" />
-            {uiCopy.speakingTtsStatus}
-          </p>
-        )}
-
-        {showSuggestionsGuide && (
+      {/* 下部入力エリア：AI 3択候補 ＋ 折り返し即答フレーズ＆登録文トグル ＋ 2段自由入力（ターン中は非表示にして会話領域を最大化） */}
+      {!isInputDockHidden && (
+        <div
+          data-testid="sandbox-bottom-dock"
+          className="relative z-10 shrink-0 space-y-2 border-t border-line bg-surface px-3 pt-2 pb-[max(0.65rem,env(safe-area-inset-bottom))]"
+        >
+          {showSuggestionsGuide && (
           <FloatingGuideBadge
             text={guideCopy.callTap3Choice}
             testId="call-suggestions-floating-guide"
           />
         )}
 
-        {suggestions.length > 0 && (
+        {suggestions.length > 0 && !isProviderSpeakingOrStreaming && (
           <div
             data-testid="sandbox-suggestions-drawer"
             className="rounded-xl border border-voice/40 bg-voice-soft/45 p-1"
@@ -1594,6 +2127,7 @@ export function SandboxCallView({
               disabled={isBotThinking || isDialing}
               onClick={() => {
                 triggerHaptic('tap');
+                setHasInteractedWithSuggestions(true);
                 setIsSuggestionsOpen((prev) => !prev);
               }}
               className={cx(
@@ -1604,21 +2138,38 @@ export function SandboxCallView({
                 actionCueClass(showSuggestionsGuide),
               )}
             >
-              <span>
-                {isSuggestionsOpen
-                  ? uiCopy.closeSuggestionsBtn(suggestions.length)
-                  : uiCopy.openSuggestionsBtn(suggestions.length)}
+              <span className="flex min-w-0 items-center gap-1.5">
+                {isSuggestionsOpen ? (
+                  <ChevronDown className="size-4 shrink-0" aria-hidden />
+                ) : (
+                  <ChevronUp className="size-4 shrink-0" aria-hidden />
+                )}
+                <span className="truncate">
+                  {isSuggestionsOpen
+                    ? uiCopy.closeSuggestionsBtn(suggestions.length)
+                    : uiCopy.openSuggestionsBtn(suggestions.length)}
+                </span>
               </span>
               <span className="shrink-0 text-[11px] font-normal opacity-90">
-                {uiCopy.jpTtsBadge}
+                {clinicLang.isOverseas ? clinicLang.shortBadge : uiCopy.jpTtsBadge}
               </span>
             </button>
 
             {isSuggestionsOpen && (
               <div className="grid gap-1.5 pt-1.5" data-testid="sandbox-suggestions">
                 {suggestions.map((item, idx) => {
-                  const primary = item.displayText ?? item.text;
-                  const showSubJa = Boolean(item.displayText && item.displayText !== item.text);
+                  const primary = isSameClinicAndUserLanguage
+                    ? item.text || item.displayText || ''
+                    : item.displayText ?? item.text;
+                  const showSub =
+                    !isSameClinicAndUserLanguage &&
+                    Boolean(item.displayText && item.displayText !== item.text);
+                  const clinicShortLang = clinicLang.shortBadge
+                    .replace(clinicLang.flag, '')
+                    .trim();
+                  const clinicSpokenLabel = clinicLang.isOverseas
+                    ? `${clinicLang.flag} ${clinicShortLang}:`
+                    : `${clinicLang.flag} ${uiCopy.spokenPrefix}`;
                   return (
                     <button
                       key={`${idx}-${item.text}`}
@@ -1627,16 +2178,16 @@ export function SandboxCallView({
                       onClick={() =>
                         void sendPatientTurn(
                           item.text,
-                          userLocale !== 'ja-JP' ? primary : undefined,
+                          isSameClinicAndUserLanguage ? undefined : primary,
                           'suggestion',
                         )
                       }
                       className="flex w-full flex-col items-start gap-0.5 rounded-xl border border-line-strong bg-surface px-3 py-2 text-left transition-colors hover:border-voice hover:bg-voice-soft disabled:opacity-50"
                     >
                       <span className="text-[13px] font-bold leading-snug text-ink">{primary}</span>
-                      {showSubJa && (
+                      {showSub && (
                         <span className="text-[11px] text-ink-2">
-                          🇯🇵 {uiCopy.spokenPrefix} {item.text}
+                          {clinicSpokenLabel} {item.text}
                         </span>
                       )}
                     </button>
@@ -1687,13 +2238,17 @@ export function SandboxCallView({
                 key={item.id}
                 type="button"
                 disabled={isBotThinking || isDialing}
-                onClick={() =>
+                onClick={() => {
+                  const clinicText = getSandboxQuickPhraseClinicText(
+                    item.id,
+                    clinicLang.clinicLocale,
+                  );
                   void sendPatientTurn(
-                    item.textJa,
-                    userLocale !== 'ja-JP' ? item.textEn ?? item.label : undefined,
+                    clinicText,
+                    isSameClinicAndUserLanguage ? undefined : item.label,
                     'quick_phrase',
-                  )
-                }
+                  );
+                }}
                 className="shrink-0 whitespace-nowrap rounded-full border border-line-strong bg-canvas px-2.5 py-0.5 text-[12px] font-bold text-ink transition-colors hover:border-voice hover:bg-voice-soft disabled:opacity-50"
               >
                 {item.label}
@@ -1726,58 +2281,89 @@ export function SandboxCallView({
           )}
         </div>
 
-        {voiceUnsupportedNotice && (
+        {voiceInput.notice && (
           <div data-testid="sandbox-voice-unsupported-notice">
             <Notice tone="caution" role="status">
-              {voiceUnsupportedNotice}
+              {voiceInput.notice}
             </Notice>
           </div>
         )}
 
-        <div data-testid="sandbox-active-input-container" className="space-y-1.5">
-          {/* 1段目（上段）：テキスト入力欄を横幅いっぱい（w-full）に広く確保 */}
-          <input
-            id="sandbox-free-input"
-            type="text"
-            aria-label={uiCopy.freeInputAriaLabel}
-            value={inputText}
-            maxLength={MAX_PATIENT_TEXT_LENGTH}
-            onChange={(event) => setInputText(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
-                event.preventDefault();
-                void handleSendTypedInput();
-              }
-            }}
-            placeholder={uiCopy.freeInputPlaceholder}
-            className="min-h-10 w-full rounded-lg border border-line-strong bg-canvas px-3 text-[14px] text-ink placeholder:text-ink-2/70 focus:border-voice"
-          />
+        {(voiceInput.isRecording || voiceInput.isTranscribing) && (
+          <p
+            role="status"
+            aria-live="polite"
+            data-testid="sandbox-voice-status-notice"
+            className={cx(
+              'flex items-center gap-1.5 px-1 text-[11px] font-medium',
+              voiceInput.isRecording ? 'text-danger' : 'text-ink-2',
+            )}
+          >
+            {voiceInput.isRecording && (
+              <span className="size-2 shrink-0 rounded-full bg-danger animate-pulse" aria-hidden />
+            )}
+            <span>
+              {voiceInput.isRecording ? voiceCopy.recordingHint : voiceCopy.transcribingLabel}
+            </span>
+          </p>
+        )}
 
-          {/* 2段目（下段）：左から [🎤 音声入力]・[✨ AI整形]・[📤 送信] を横並び配置 */}
+        <div data-testid="sandbox-active-input-container" className="space-y-1.5">
+          {/* 1段目（上段）：テキスト入力欄（1文字以上で右端 × クリアボタン表示） */}
+          <div className="relative w-full">
+            <input
+              ref={inputRef}
+              id="sandbox-free-input"
+              type="text"
+              aria-label={uiCopy.freeInputAriaLabel}
+              value={inputText}
+              maxLength={MAX_PATIENT_TEXT_LENGTH}
+              onChange={(event) => handleFreeInputChange(event.target.value)}
+              onFocus={() => {
+                const c = logContainerRef.current;
+                if (c) c.scrollTop = c.scrollHeight;
+              }}
+              onBlur={() => resetViewportScroll()}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                  event.preventDefault();
+                  void handleSendTypedInput();
+                }
+              }}
+              placeholder={uiCopy.freeInputPlaceholder}
+              className={cx(
+                'min-h-10 w-full rounded-lg border border-line-strong bg-canvas pl-3 text-base text-ink select-text placeholder:text-ink-2/70 focus:border-voice',
+                inputText.length > 0 ? 'pr-10' : 'pr-3',
+              )}
+            />
+            {inputText.length > 0 && (
+              <button
+                type="button"
+                data-testid="sandbox-clear-input-button"
+                aria-label={sharedCopy.clearInputBtn}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={handleClearFreeInput}
+                className="absolute right-1.5 top-1/2 flex size-7 -translate-y-1/2 items-center justify-center rounded-full bg-ink/15 text-ink transition-all hover:bg-ink/25 active:scale-95"
+              >
+                <X className="size-4 stroke-[2.5]" aria-hidden />
+              </button>
+            )}
+          </div>
+
+          {/* 2段目（下段）：左から [音声入力]・[AI整形]・[送信] を横並び配置 */}
           <div
             data-testid="sandbox-active-action-row"
             className="grid grid-cols-3 gap-1.5"
           >
-            <button
-              type="button"
-              data-testid="sandbox-voice-input-button"
+            <VoiceInputButton
+              testId="sandbox-voice-input-button"
+              status={voiceInput.status}
+              uiLocale={userLocale}
               disabled={isBotThinking || isDialing}
-              onClick={handleToggleVoiceInput}
-              aria-pressed={isVoiceRecording}
-              aria-label={isVoiceRecording ? uiCopy.voiceAriaStop : uiCopy.voiceAriaStart}
-              className={buttonClass(
-                isVoiceRecording ? 'danger' : 'secondary',
-                'md',
-                'min-h-9 w-full px-2 text-[12px] whitespace-nowrap',
-              )}
-            >
-              {isVoiceRecording ? (
-                <Square className="size-3.5 shrink-0" aria-hidden />
-              ) : (
-                <Mic className="size-3.5 shrink-0" aria-hidden />
-              )}
-              <span>{isVoiceRecording ? uiCopy.voiceBtnStop : uiCopy.voiceBtnStart}</span>
-            </button>
+              compact
+              className="w-full"
+              {...voiceInput.buttonHandlers}
+            />
 
             <button
               type="button"
@@ -1790,8 +2376,10 @@ export function SandboxCallView({
                 'min-h-9 w-full px-2 text-[12px] whitespace-nowrap',
               )}
             >
-              {isPolishing && (
+              {isPolishing ? (
                 <LoaderCircle className="size-3.5 shrink-0 animate-spin text-voice" aria-hidden />
+              ) : (
+                <Sparkles className="size-3.5 shrink-0 text-voice-strong" aria-hidden />
               )}
               <span>{uiCopy.polishBtn}</span>
             </button>
@@ -1807,11 +2395,13 @@ export function SandboxCallView({
                 'min-h-9 w-full px-2 text-[12px] whitespace-nowrap',
               )}
             >
+              <Send className="size-3.5 shrink-0" aria-hidden />
               <span>{uiCopy.sendBtn}</span>
             </button>
           </div>
         </div>
-      </div>
+        </div>
+      )}
     </div>
   );
 }
